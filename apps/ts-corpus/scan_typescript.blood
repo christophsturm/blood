@@ -1,0 +1,261 @@
+/// The external scanner `tree-sitter-typescript` shares between its `typescript` and `tsx`
+/// grammars, after `common/scanner.h`. It keeps no state.
+namespace ts_corpus
+
+priv const TS_AUTOMATIC_SEMICOLON: u64 = 0
+priv const TS_TEMPLATE_CHARS: u64 = 1
+priv const TS_TERNARY_QMARK: u64 = 2
+priv const TS_HTML_COMMENT: u64 = 3
+priv const TS_LOGICAL_OR: u64 = 4
+priv const TS_ESCAPE_SEQUENCE: u64 = 5
+priv const TS_REGEX_PATTERN: u64 = 6
+priv const TS_JSX_TEXT: u64 = 7
+priv const TS_FN_SIGNATURE_SEMICOLON: u64 = 8
+priv const TS_ERROR_RECOVERY: u64 = 9
+
+@inline
+priv fn ws(c: u32) -> bool {
+    tree_sitter.is_c_wspace(c)
+}
+
+priv fn ts_template_chars(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    let _ = found(mut lex, TS_TEMPLATE_CHARS)
+    let has_content = false
+    loop {
+        mark(mut lex)
+        let c = la(lex)
+        if c == '`' || c == '\\' {
+            return has_content
+        }
+        if c == 0 {
+            return false
+        }
+        adv(mut lex, src)
+        if c == '$' && la(lex) == '{' {
+            return has_content
+        }
+        has_content = true
+    }
+}
+
+priv fn ts_whitespace_and_comments(mut lex: tree_sitter.ExtLexer, src: [u8], mut scanned_comment: bool) -> bool {
+    loop {
+        while ws(la(lex)) {
+            skip(mut lex, src)
+        }
+        if la(lex) != '/' {
+            return true
+        }
+        skip(mut lex, src)
+        if la(lex) == '/' {
+            skip(mut lex, src)
+            while la(lex) != 0 && la(lex) != '\n' {
+                skip(mut lex, src)
+            }
+            scanned_comment = true
+        } else if la(lex) == '*' {
+            skip(mut lex, src)
+            while la(lex) != 0 {
+                if la(lex) == '*' {
+                    skip(mut lex, src)
+                    if la(lex) == '/' {
+                        skip(mut lex, src)
+                        break
+                    }
+                } else {
+                    skip(mut lex, src)
+                }
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+priv fn ts_automatic_semicolon(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8], mut scanned_comment: bool) -> bool {
+    let _ = found(mut lex, TS_AUTOMATIC_SEMICOLON)
+    mark(mut lex)
+    loop {
+        if la(lex) == 0 {
+            return true
+        }
+        if la(lex) == '}' {
+            // A semicolon here would break object patterns in a typed context,
+            // `type F = ({a}: {a: number}) => number`, so none goes before a `:`; inside a
+            // ternary, where `||` is valid, one still does.
+            skip(mut lex, src)
+            while ws(la(lex)) {
+                skip(mut lex, src)
+            }
+            if la(lex) == ':' {
+                return valid[TS_LOGICAL_OR] != 0
+            }
+            return true
+        }
+        if !ws(la(lex)) {
+            return false
+        }
+        if la(lex) == '\n' {
+            break
+        }
+        skip(mut lex, src)
+    }
+    skip(mut lex, src)
+    if !ts_whitespace_and_comments(mut lex, src, mut scanned_comment) {
+        return false
+    }
+    let c = la(lex)
+    if c == '`' || c == ',' || c == '.' || c == ';' || c == '*' || c == '%' || c == '>' || c == '<' || c == '='
+        || c == '?' || c == '^' || c == '|' || c == '&' || c == '/' || c == ':'
+    {
+        return false
+    }
+    if c == '{' {
+        return valid[TS_FN_SIGNATURE_SEMICOLON] == 0
+    }
+    // No semicolon before a `[` or `(` unless a type is being parsed, which a binary operator
+    // not being valid shows.
+    if c == '(' || c == '[' {
+        return valid[TS_LOGICAL_OR] == 0
+    }
+    // One before `--` and `++`, none before a binary `+` or `-`.
+    if c == '+' {
+        skip(mut lex, src)
+        return la(lex) == '+'
+    }
+    if c == '-' {
+        skip(mut lex, src)
+        return la(lex) == '-'
+    }
+    // None before `!=`, one before a unary `!`.
+    if c == '!' {
+        skip(mut lex, src)
+        return la(lex) != '='
+    }
+    // None before `in` or `instanceof`, one before any other identifier.
+    if c == 'i' {
+        skip(mut lex, src)
+        if la(lex) != 'n' {
+            return true
+        }
+        skip(mut lex, src)
+        if !tree_sitter.is_c_walpha(la(lex)) {
+            return false
+        }
+        for ch in b"stanceof" {
+            if la(lex) != ch.to_u32() {
+                return true
+            }
+            skip(mut lex, src)
+        }
+        if !tree_sitter.is_c_walpha(la(lex)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ts_ternary_qmark(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    while ws(la(lex)) {
+        skip(mut lex, src)
+    }
+    if la(lex) != '?' {
+        return false
+    }
+    adv(mut lex, src)
+    // Optional chaining.
+    if la(lex) == '?' || la(lex) == '.' {
+        return false
+    }
+    mark(mut lex)
+    let _ = found(mut lex, TS_TERNARY_QMARK)
+    // An optional parameter is `?:`, possibly with whitespace between.
+    while ws(la(lex)) {
+        adv(mut lex, src)
+    }
+    if la(lex) == ':' || la(lex) == ')' || la(lex) == ',' {
+        return false
+    }
+    if la(lex) == '.' {
+        adv(mut lex, src)
+        return tree_sitter.is_c_wdigit(la(lex))
+    }
+    true
+}
+
+priv fn ts_closing_comment(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    while ws(la(lex)) || la(lex) == 0x2028 || la(lex) == 0x2029 {
+        skip(mut lex, src)
+    }
+    if la(lex) == '<' {
+        for ch in b"<!--" {
+            if la(lex) != ch.to_u32() {
+                return false
+            }
+            adv(mut lex, src)
+        }
+    } else if la(lex) == '-' {
+        for ch in b"-->" {
+            if la(lex) != ch.to_u32() {
+                return false
+            }
+            adv(mut lex, src)
+        }
+    } else {
+        return false
+    }
+    while la(lex) != 0 && la(lex) != '\n' && la(lex) != 0x2028 && la(lex) != 0x2029 {
+        adv(mut lex, src)
+    }
+    mark(mut lex)
+    found(mut lex, TS_HTML_COMMENT)
+}
+
+priv fn ts_jsx_text(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    // Text is anything but whitespace, and whitespace too unless it is a newline or follows one.
+    let saw_text = false
+    let at_newline = false
+    while la(lex) != 0 && la(lex) != '<' && la(lex) != '>' && la(lex) != '{' && la(lex) != '}' && la(lex) != '&' {
+        if la(lex) == '\n' {
+            at_newline = true
+        } else {
+            at_newline = at_newline && ws(la(lex))
+            if !at_newline {
+                saw_text = true
+            }
+        }
+        adv(mut lex, src)
+    }
+    let _ = found(mut lex, TS_JSX_TEXT)
+    saw_text
+}
+
+priv fn typescript_scan(mut _state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    if valid.len() <= TS_ERROR_RECOVERY {
+        return false
+    }
+    if valid[TS_TEMPLATE_CHARS] != 0 {
+        if valid[TS_AUTOMATIC_SEMICOLON] != 0 {
+            return false
+        }
+        return ts_template_chars(mut lex, src)
+    }
+    if valid[TS_JSX_TEXT] != 0 && ts_jsx_text(mut lex, src) {
+        return true
+    }
+    if valid[TS_AUTOMATIC_SEMICOLON] != 0 || valid[TS_FN_SIGNATURE_SEMICOLON] != 0 {
+        let scanned_comment = false
+        let ret = ts_automatic_semicolon(mut lex, src, valid, mut scanned_comment)
+        if !ret && !scanned_comment && valid[TS_TERNARY_QMARK] != 0 && la(lex) == '?' {
+            return ts_ternary_qmark(mut lex, src)
+        }
+        return ret
+    }
+    if valid[TS_TERNARY_QMARK] != 0 {
+        return ts_ternary_qmark(mut lex, src)
+    }
+    if valid[TS_HTML_COMMENT] != 0 && valid[TS_LOGICAL_OR] == 0 && valid[TS_ESCAPE_SEQUENCE] == 0 && valid[TS_REGEX_PATTERN] == 0 {
+        return ts_closing_comment(mut lex, src)
+    }
+    false
+}
