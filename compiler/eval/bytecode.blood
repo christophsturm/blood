@@ -704,6 +704,7 @@ priv fn bc_perf_tag(counter: compiler.PerfCounter) -> u64 {
         compiler.PerfCounter.HeapBytes => BC_PERF_HEAP_BYTES
         compiler.PerfCounter.BufferCopies => BC_PERF_BUFFER_COPIES
         compiler.PerfCounter.Steps => BC_PERF_STEPS
+        compiler.PerfCounter.StepsSpent => BC_PERF_STEPS
     }
 }
 

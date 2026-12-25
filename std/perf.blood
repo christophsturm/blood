@@ -18,6 +18,22 @@ pub fn std.perf.buffer_copies() -> u64 = @intrinsic("buffer_copies");
 /// VM execution steps spent so far in the current run (`0` in native binaries).
 pub fn std.perf.steps() -> u64 = @intrinsic("steps");
 
+/// Steps this thread has spent so far: one per instruction of the program before optimization, so the
+/// count does not depend on the machine, the load or the optimization level. A native binary counts
+/// only code that runs under a `@budget(max_steps: ..)`; read it twice in one function and subtract,
+/// or use [[std.perf.count_steps]]. Compare counts from one engine only: the VM and native code
+/// charge a few instructions differently.
+pub fn std.perf.steps_spent() -> u64 = @intrinsic("steps_spent");
+
+/// The steps `body` takes, for a test that bounds how work grows with input size: measure at `n`
+/// and at `4 * n` and compare. Unlike a time, the answer is the same on every run.
+@budget(max_steps: 18446744073709551614)
+pub fn std.perf.count_steps(body: () -> () from { body } fails E) -> u64 fails E {
+    let before = std.perf.steps_spent()
+    body()?
+    std.perf.steps_spent() - before
+}
+
 /// Monotonic clock in nanoseconds since boot (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on
 /// Linux, `QueryPerformanceCounter` on Windows), for timing spans; not wall-clock time
 /// (`std.time.wall_ns` is). Pauses while the system is asleep on macOS and Linux. Always returns

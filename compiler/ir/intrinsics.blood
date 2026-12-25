@@ -286,6 +286,11 @@ pub enum IntrinsicId {
     /// `linear_not_consumed` when the substituted buffer type is still linear. Appended after
     /// `SimdBitcast` so existing `IntrinsicId` wire ordinals stay unchanged.
     BufDropFromDiscard,
+    /// Steps the thread has spent so far, counting in native builds too (unlike `Steps`, which stays
+    /// `0` there): the VM's `EvalClock.steps`, and the complement of a native build's
+    /// `@__blood_steps_left`, which only code under a `@budget(max_steps)` counts down. Lowers to
+    /// `PerfCounter.StepsSpent`. Appended after `BufDropFromDiscard` so existing wire ordinals stay unchanged.
+    StepsSpent,
 }
 
 pub struct Row {
@@ -575,8 +580,9 @@ priv const ROW_CRC32C_RAW_U64: Row = Row { id: .Crc32cRawU64, total: true, deter
 priv const ROW_SIMD_FROM_BITMASK: Row = Row { id: .SimdFromBitmask, total: true, deterministic: true, result: .Absent, args: [.AnyView], types: [.MaskBits], ret: .SimdMask }
 priv const ROW_SIMD_BITCAST: Row = Row { id: .SimdBitcast, total: true, deterministic: true, result: .Absent, args: [.AnyView], types: [.SimdAny], ret: .SimdAny }
 priv const ROW_BUF_DROP_FROM_DISCARD: Row = Row { id: .BufDropFromDiscard, ..ROW_BUF_DROP_FROM }
+priv const ROW_STEPS_SPENT: Row = Row { id: .StepsSpent, total: true, deterministic: false, result: .Absent, args: [], types: [], ret: .Index }
 
-pub const ROWS: [Row; 182] = [
+pub const ROWS: [Row; 183] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -617,6 +623,7 @@ pub const ROWS: [Row; 182] = [
     ROW_SIMD_FROM_BITMASK,
     ROW_SIMD_BITCAST,
     ROW_BUF_DROP_FROM_DISCARD,
+    ROW_STEPS_SPENT,
 ]
 
 /// Packed copy metadata word per intrinsic row, derived at compile time from `ROWS` so
@@ -634,11 +641,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 182] = {
-    let out: [u64; 182] = [0; 182]
+priv const ROW_META: [u64; 183] = {
+    let out: [u64; 183] = [0; 183]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..182 {
+    for k in 0..183 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -668,8 +675,8 @@ priv const ROW_META: [u64; 182] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 182] = {
-    let out: [IntrinsicId; 182] = [.SizeOf; 182]
+priv const ROW_IDS: [IntrinsicId; 183] = {
+    let out: [IntrinsicId; 183] = [.SizeOf; 183]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -766,6 +773,7 @@ pub fn row_at(id: IntrinsicId) -> Row {
         .SimdFromBitmask => ROW_SIMD_FROM_BITMASK,
         .SimdBitcast => ROW_SIMD_BITCAST,
         .BufDropFromDiscard => ROW_BUF_DROP_FROM_DISCARD,
+        .StepsSpent => ROW_STEPS_SPENT,
     }
 }
 
@@ -859,6 +867,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             _ => Option.None
         },
         11 => match text {
+            "steps_spent" => .Some(.StepsSpent),
             "atomic_addr" => Option.Some(IntrinsicId.AtomicAddr), "atomic_load" => Option.Some(IntrinsicId.AtomicLoad),
             "atomic_swap" => Option.Some(IntrinsicId.AtomicSwap), "buf_grow_u8" => Option.Some(IntrinsicId.BufGrowU8),
             "heap_allocs" => Option.Some(IntrinsicId.HeapAllocs), "load_u32_le" => Option.Some(IntrinsicId.LoadU32Le),
