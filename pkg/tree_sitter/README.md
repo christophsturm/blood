@@ -45,14 +45,47 @@ fn parse_and_edit(table_bytes: [u8], old_src: [u8], new_src: [u8]) -> std.bytes.
 | Keyword lexing & reserved words | Supported | `keyword_capture_token` extraction, `keyword_lex` DFA, and ABI 15 `reserved_word_set_id` filtering. |
 | `Point` (`TSPoint`) tracking | Supported | 32-byte `Node` with inline sparse `PointExtent` (zero overhead for single-line nodes), `point_add`/`point_sub`/`point_sat_sub`/`point_for_offset`, and `write_points_root`. |
 | Persistent COW edits & reuse | Supported | `parser_edit_tree` clones only the edited spine; `parse_incremental_from` preserves prior roots, while `parse_incremental` compacts live suffixes. Day-Stout-Warren balancing keeps repetition spines balanced. |
-| External scanner interface | Supported | `ExtScanner` dispatch with per-node serialized state across GLR forks, reuse, and compaction. |
+| External scanner interface | Supported | `ExtScanner` dispatch with per-node serialized state across GLR forks, reuse, and compaction. A caller registers its own scanner with `parser_set_custom_scanner`. |
+| Tables from `parser.c` | Supported | `bstb_from_parser_c` reads the tables and both lexer functions out of a generated ABI 14/15 `src/parser.c` (tree-sitter 0.22 and later) and writes the `.bstb` v2 bytes. |
 | Upstream grammar parity | Supported | Verified byte-identical S-expressions against `libtree-sitter` on JSON (ABI 14), regex (ABI 15), C (ABI 15), and JavaScript (ABI 15). |
 | `TSQuery` engine | Supported | Iterative `.scm` query compiler (`query_new` keyed via `std.sys.Random`, plus pure deterministic `query_new_with_key` taking a `std.crypto.SipKey`) and lazy `QueryCursor` matcher (`query_cursor_next_match` / `query_cursor_next_capture`) with explicit depth/table/match limits, byte/point/containing ranges, `query_disable_pattern` / `query_disable_capture`, and zero-dep predicate evaluation (`query_eval_predicates`, with caller-supplied `TextMatcher` and `PropertyProvider` hooks for regex and property predicates). |
 | Minimum-cost error recovery | Missing | Uses deterministic panic-mode fallback rather than full minimum-cost repair. |
 | Non-contiguous included ranges | Missing | Parses a single contiguous byte slice (`[u8]`). |
 | UTF-16 input | Missing | Expects UTF-8 byte slices. |
-| Bundled external scanners beyond JS | Missing | Only the pure-Blood JavaScript scanner is bundled; other grammars requiring external scanners return `false` from `parser_set_scanner`. |
-| Runtime grammar compilation | Missing | Grammars must be pre-extracted into `.bstb` v2 tables ahead of time. |
+| Bundled external scanners beyond JS | Missing | Only the pure-Blood JavaScript scanner is bundled; for other grammars `parser_set_scanner` returns `false` and the caller registers a scanner of its own. |
+| Grammar compilation | Missing | A `grammar.js` is not compiled here: `tree-sitter generate` writes the `parser.c` that `bstb_from_parser_c` reads. |
+
+## Your own grammar
+
+`bstb_from_parser_c` builds the table from the `src/parser.c` that `tree-sitter generate` writes, so a
+grammar (a fork included) needs no C toolchain. A grammar with a `src/scanner.c` needs that scanner
+written in Blood: one function, registered with `parser_set_custom_scanner`. It reads the lexer through
+`ext_lookahead`, `ext_advance`, `ext_mark_end`, `ext_eof` and `ext_set_symbol`, as a C scanner reads
+`TSLexer`, and keeps what the C scanner would `serialize` in the bytes it is handed.
+
+```blood
+/// `externals: $ => [$.raw_text]`: everything up to the next `>`.
+fn scan(mut _state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    if valid[0] == 0 || tree_sitter.ext_eof(lex) { return false }
+    while !tree_sitter.ext_eof(lex) && tree_sitter.ext_lookahead(lex) != '>' {
+        tree_sitter.ext_advance(mut lex, src, false)
+    }
+    tree_sitter.ext_set_symbol(mut lex, 0)
+    true
+}
+
+fn parse(parser_c: [u8], src: [u8]) -> tree_sitter.Tree fails { tree_sitter.BadParserC, tree_sitter.BadTable } {
+    let table = tree_sitter.bstb_from_parser_c(parser_c)?
+    let lang = tree_sitter.load_language(table.view_of())?
+    let p = tree_sitter.parser_new()
+    tree_sitter.parser_set_custom_scanner(mut p, scan)
+    tree_sitter.parse_fresh(mut p, lang, src)
+}
+```
+
+Nothing here reads a file or calls C, so a test that parses with its own grammar and scanner stays in
+the pure tier. [`apps/ts-corpus`](../../apps/ts-corpus/) runs a grammar's `test/corpus` this way and
+holds scanners for Rust, TypeScript, Kotlin, Swift and Blood's own grammar to port from.
 
 ## Choosing between `pkg/tree_sitter` and `pkg/syntax`
 

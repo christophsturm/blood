@@ -86,7 +86,7 @@ pub fn parser_new() -> Parser {
         stack: Vec.with_capacity<StackSlot>(128),
         det_last_ext: NODE_NONE,
         gss: gss_new(),
-        scanner: ExtScanner { kind: .None },
+        scanner: ext_scanner_none(),
         ext_buf: Vec.new<u8>(),
         cache_token: NODE_NONE,
         cache_pos: 0,
@@ -116,11 +116,17 @@ pub fn parser_new() -> Parser {
 
 pub fn parser_set_scanner(mut p: Parser, lang: Language) -> bool {
     if !ext_scanner_is_supported(lang) {
-        p.scanner = ExtScanner { kind: .None }
+        p.scanner = ext_scanner_none()
         return false
     }
     p.scanner = ext_scanner_for_lang(lang)
     true
+}
+
+/// Gives the parser the caller's external scanner for a grammar this package has none built in
+/// for. `scan` is the grammar's `src/scanner.c` written in Blood; see [[ext_scanner_custom]].
+pub fn parser_set_custom_scanner(mut p: Parser, scan: fn(mut Vec<u8>, mut ExtLexer, [u8], [u8]) -> bool) {
+    p.scanner = ext_scanner_custom(scan)
 }
 
 @cold

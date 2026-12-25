@@ -1,0 +1,54 @@
+/// Short names for the lexer calls a scanner ported from C makes, and the table of scanners this
+/// tool registers by grammar name.
+namespace ts_corpus
+
+@inline
+priv fn la(lex: tree_sitter.ExtLexer) -> u32 {
+    tree_sitter.ext_lookahead(lex)
+}
+
+@inline
+priv fn adv(mut lex: tree_sitter.ExtLexer, src: [u8]) {
+    tree_sitter.ext_advance(mut lex, src, false)
+}
+
+@inline
+priv fn skip(mut lex: tree_sitter.ExtLexer, src: [u8]) {
+    tree_sitter.ext_advance(mut lex, src, true)
+}
+
+@inline
+priv fn mark(mut lex: tree_sitter.ExtLexer) {
+    tree_sitter.ext_mark_end(mut lex)
+}
+
+@inline
+priv fn eof(lex: tree_sitter.ExtLexer) -> bool {
+    tree_sitter.ext_eof(lex)
+}
+
+@inline
+priv fn found(mut lex: tree_sitter.ExtLexer, sym: u64) -> bool {
+    tree_sitter.ext_set_symbol(mut lex, sym.to_u16())
+    true
+}
+
+/// The scanner this tool has for `lang`'s grammar, if any.
+priv fn scanner_for(lang: tree_sitter.Language) -> Option<fn(mut Vec<u8>, mut tree_sitter.ExtLexer, [u8], [u8]) -> bool> {
+    if tree_sitter.lang_name_eq(lang, "rust") {
+        return .Some(rust_scan)
+    }
+    if tree_sitter.lang_name_eq(lang, "typescript") || tree_sitter.lang_name_eq(lang, "tsx") {
+        return .Some(typescript_scan)
+    }
+    if tree_sitter.lang_name_eq(lang, "blood") {
+        return .Some(blood_scan)
+    }
+    if tree_sitter.lang_name_eq(lang, "kotlin") {
+        return .Some(kotlin_scan)
+    }
+    if tree_sitter.lang_name_eq(lang, "swift") {
+        return .Some(swift_scan)
+    }
+    .None
+}

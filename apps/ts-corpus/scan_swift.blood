@@ -1,0 +1,820 @@
+/// The external scanner of `tree-sitter-swift`, after its `src/scanner.c`. Its state is four
+/// bytes, big-endian: how many `#` opened the raw string it is inside.
+namespace ts_corpus
+
+priv const SW_BLOCK_COMMENT: u64 = 0
+priv const SW_RAW_STR_PART: u64 = 1
+priv const SW_RAW_STR_CONTINUING: u64 = 2
+priv const SW_RAW_STR_END_PART: u64 = 3
+priv const SW_IMPLICIT_SEMI: u64 = 4
+priv const SW_EXPLICIT_SEMI: u64 = 5
+priv const SW_ARROW: u64 = 6
+priv const SW_DOT: u64 = 7
+priv const SW_CONJUNCTION: u64 = 8
+priv const SW_DISJUNCTION: u64 = 9
+priv const SW_NIL_COALESCING: u64 = 10
+priv const SW_DOUBLE_OPTIONAL: u64 = 11
+priv const SW_EQUAL_SIGN: u64 = 12
+priv const SW_EQ_EQ: u64 = 13
+priv const SW_PLUS_THEN_WS: u64 = 14
+priv const SW_MINUS_THEN_WS: u64 = 15
+priv const SW_BANG: u64 = 16
+priv const SW_THROWS: u64 = 17
+priv const SW_RETHROWS: u64 = 18
+priv const SW_DEFAULT: u64 = 19
+priv const SW_WHERE: u64 = 20
+priv const SW_ELSE: u64 = 21
+priv const SW_CATCH: u64 = 22
+priv const SW_AS: u64 = 23
+priv const SW_AS_QUEST: u64 = 24
+priv const SW_AS_BANG: u64 = 25
+priv const SW_ASYNC: u64 = 26
+priv const SW_CUSTOM_OPERATOR: u64 = 27
+priv const SW_HASH_SYMBOL: u64 = 28
+priv const SW_DIRECTIVE_IF: u64 = 29
+priv const SW_DIRECTIVE_ELSEIF: u64 = 30
+priv const SW_DIRECTIVE_ELSE: u64 = 31
+priv const SW_DIRECTIVE_ENDIF: u64 = 32
+priv const SW_DIRECTIVE_END: u64 = 33
+priv const SW_INSIDE_STRING: u64 = 34
+priv const SW_BODY_OPEN: u64 = 35
+priv const SW_OBSERVERS_OPEN: u64 = 36
+priv const SW_CLOSURE_OPEN: u64 = 37
+priv const SW_POSTFIX_THREE_DOT: u64 = 38
+priv const SW_POSTFIX_BANG: u64 = 39
+priv const SW_FAKE_TRY_BANG: u64 = 40
+priv const SW_TOKEN_COUNT: u64 = 41
+
+/// A fixed operator's place in the scanner's table of them, [[sw_op_char]].
+priv const SW_OP_ARROW: u8 = 0
+priv const SW_OP_DOT: u8 = 1
+priv const SW_OP_CONJUNCTION: u8 = 2
+priv const SW_OP_DISJUNCTION: u8 = 3
+priv const SW_OP_NIL_COALESCING: u8 = 4
+priv const SW_OP_EQUAL_SIGN: u8 = 5
+priv const SW_OP_EQUALITY: u8 = 6
+priv const SW_OP_PLUS: u8 = 7
+priv const SW_OP_MINUS: u8 = 8
+priv const SW_OP_BANG: u8 = 9
+priv const SW_OP_THROWS: u8 = 10
+priv const SW_OP_RETHROWS: u8 = 11
+priv const SW_OP_DEFAULT: u8 = 12
+priv const SW_OP_WHERE: u8 = 13
+priv const SW_OP_ELSE: u8 = 14
+priv const SW_OP_CATCH: u8 = 15
+priv const SW_OP_AS: u8 = 16
+priv const SW_OP_AS_QUESTION: u8 = 17
+priv const SW_OP_AS_BANG: u8 = 18
+priv const SW_OP_ASYNC: u8 = 19
+priv const SW_OP_POSTFIX_THREE_DOT: u8 = 20
+priv const SW_OP_NONE: u8 = 255
+
+/// What may not follow a fixed operator for it to be that operator.
+priv const SW_TERM_ALPHANUMERIC: u8 = 0
+priv const SW_TERM_OPERATOR_SYMBOLS: u8 = 1
+priv const SW_TERM_OPERATOR_OR_DOT: u8 = 2
+priv const SW_TERM_NON_WHITESPACE: u8 = 3
+/// Anything an operand or a longer operator can start with.
+priv const SW_TERM_OPERAND: u8 = 4
+
+/// What a part of the scanner found, and whether the scanner goes on after it.
+priv const SW_CONTINUE_NOTHING: u8 = 0
+priv const SW_CONTINUE_TOKEN: u8 = 1
+priv const SW_CONTINUE_SLASH_CONSUMED: u8 = 2
+priv const SW_STOP_NOTHING: u8 = 3
+priv const SW_STOP_TOKEN: u8 = 4
+priv const SW_STOP_END_OF_FILE: u8 = 5
+
+priv const SW_RESERVED_OP_COUNT: u64 = 51
+priv const SW_RESERVED_INIT: u8 = 0
+priv const SW_RESERVED_STEP: u8 = 1
+priv const SW_RESERVED_INFIX: u8 = 2
+
+/// The `i`th character of the `word`th space-separated word of `table`, 0 past the word's end.
+priv fn word_char(table: [u8], word: u64, i: u64) -> u32 {
+    let p: u64 = 0
+    let w: u64 = 0
+    while w < word && p < table.len() {
+        if table[p] == ' ' {
+            w += 1
+        }
+        p += 1
+    }
+    let at = p
+    while at < table.len() && table[at] != ' ' {
+        if at - p == i {
+            return table[at].to_u32()
+        }
+        at += 1
+    }
+    0
+}
+
+@inline
+priv fn sw_op_char(op: u8, i: u64) -> u32 {
+    word_char(b"-> . && || ?? = == + - ! throws rethrows default where else catch as as? as! async ...", op.to_u64(), i)
+}
+
+priv fn sw_op_terminators(op: u8) -> u8 {
+    if op == SW_OP_DOT {
+        SW_TERM_OPERATOR_OR_DOT
+    } else if op == SW_OP_PLUS || op == SW_OP_MINUS {
+        SW_TERM_NON_WHITESPACE
+    } else if op == SW_OP_POSTFIX_THREE_DOT {
+        SW_TERM_OPERAND
+    } else if op <= SW_OP_BANG || op == SW_OP_AS_QUESTION || op == SW_OP_AS_BANG {
+        SW_TERM_OPERATOR_SYMBOLS
+    } else {
+        SW_TERM_ALPHANUMERIC
+    }
+}
+
+priv fn sw_op_symbol(op: u8) -> u64 {
+    if op == SW_OP_POSTFIX_THREE_DOT {
+        SW_POSTFIX_THREE_DOT
+    } else if op <= SW_OP_NIL_COALESCING {
+        op.to_u64() + SW_ARROW
+    } else {
+        // `DOUBLE_OPTIONAL` sits between `??` and `=` among the tokens and has no operator of its own.
+        op.to_u64() + SW_ARROW + 1
+    }
+}
+
+priv fn sw_cross_semi_token(sym: u64) -> bool {
+    sym == SW_ARROW || sym == SW_DOT || (sym >= SW_EQUAL_SIGN && sym <= SW_MINUS_THEN_WS)
+        || (sym >= SW_THROWS && sym <= SW_CUSTOM_OPERATOR)
+}
+
+@inline
+priv fn sw_wspace(c: u32) -> bool {
+    ws(c) || c == ';'
+}
+
+@inline
+priv fn sw_alnum(c: u32) -> bool {
+    tree_sitter.is_c_walpha(c) || tree_sitter.is_c_wdigit(c)
+}
+
+@inline
+priv fn sw_operator_symbol(c: u32) -> bool {
+    c == '/' || c == '=' || c == '-' || c == '+' || c == '!' || c == '*' || c == '%' || c == '<' || c == '>'
+        || c == '&' || c == '|' || c == '^' || c == '?' || c == '~'
+}
+
+priv fn sw_legal_custom_operator(char_idx: u64, first: u32, c: u32) -> bool {
+    let is_first = char_idx == 0
+    if c == '=' || c == '-' || c == '+' || c == '!' || c == '%' || c == '<' || c == '>' || c == '&' || c == '|'
+        || c == '^' || c == '?' || c == '~'
+    {
+        return true
+    }
+    // The grammar allows `.` in any operator that starts with one.
+    if c == '.' {
+        return is_first || first == '.'
+    }
+    // `/*` and `//` start comments, so no operator starts with them.
+    if c == '*' || c == '/' {
+        return char_idx != 1 || first != '/'
+    }
+    if (c >= 0x00A1 && c <= 0x00A7) || c == 0x00A9 || c == 0x00AB || c == 0x00AC || c == 0x00AE
+        || (c >= 0x00B0 && c <= 0x00B1) || c == 0x00B6 || c == 0x00BB || c == 0x00BF || c == 0x00D7 || c == 0x00F7
+        || (c >= 0x2016 && c <= 0x2017) || (c >= 0x2020 && c <= 0x2027) || (c >= 0x2030 && c <= 0x203E)
+        || (c >= 0x2041 && c <= 0x2053) || (c >= 0x2055 && c <= 0x205E) || (c >= 0x2190 && c <= 0x23FF)
+        || (c >= 0x2500 && c <= 0x2775) || (c >= 0x2794 && c <= 0x2BFF) || (c >= 0x2E00 && c <= 0x2E7F)
+        || (c >= 0x3001 && c <= 0x3003) || (c >= 0x3008 && c <= 0x3020) || c == 0x3030
+    {
+        return true
+    }
+    if (c >= 0x0300 && c <= 0x036f) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF)
+        || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0xE0100 && c <= 0xE01EF)
+    {
+        return !is_first
+    }
+    false
+}
+
+/// Whether what is next starts no operand, as whitespace or what closes or separates: what Swift
+/// calls not right-bound.
+priv fn sw_ends_operand(lex: tree_sitter.ExtLexer) -> bool {
+    let c = la(lex)
+    c == ')' || c == ']' || c == '}' || c == ',' || c == ';' || c == ':' || ws(c) || eof(lex)
+}
+
+/// The valid fixed operators that can begin with `c`.
+priv fn sw_fixed_candidates(c: u32, valid: [u8], token_is_immediate: bool, mut out: Vec<u8>) {
+    if c == '-' {
+        if valid[SW_ARROW] != 0 {
+            out.push(SW_OP_ARROW)
+        }
+        if valid[SW_MINUS_THEN_WS] != 0 {
+            out.push(SW_OP_MINUS)
+        }
+    } else if c == '.' {
+        if valid[SW_DOT] != 0 {
+            out.push(SW_OP_DOT)
+        }
+        // After a space, `...` is infix or prefix.
+        if valid[SW_POSTFIX_THREE_DOT] != 0 && token_is_immediate {
+            out.push(SW_OP_POSTFIX_THREE_DOT)
+        }
+    } else if c == '&' {
+        if valid[SW_CONJUNCTION] != 0 {
+            out.push(SW_OP_CONJUNCTION)
+        }
+    } else if c == '|' {
+        if valid[SW_DISJUNCTION] != 0 {
+            out.push(SW_OP_DISJUNCTION)
+        }
+    } else if c == '?' {
+        if valid[SW_NIL_COALESCING] != 0 || valid[SW_DOUBLE_OPTIONAL] != 0 {
+            out.push(SW_OP_NIL_COALESCING)
+        }
+    } else if c == '=' {
+        if valid[SW_EQUAL_SIGN] != 0 {
+            out.push(SW_OP_EQUAL_SIGN)
+        }
+        if valid[SW_EQ_EQ] != 0 {
+            out.push(SW_OP_EQUALITY)
+        }
+    } else if c == '+' {
+        if valid[SW_PLUS_THEN_WS] != 0 {
+            out.push(SW_OP_PLUS)
+        }
+    } else if c == '!' {
+        if valid[SW_BANG] != 0 {
+            out.push(SW_OP_BANG)
+        }
+    } else if c == 't' {
+        if valid[SW_THROWS] != 0 {
+            out.push(SW_OP_THROWS)
+        }
+    } else if c == 'r' {
+        if valid[SW_RETHROWS] != 0 {
+            out.push(SW_OP_RETHROWS)
+        }
+    } else if c == 'd' {
+        if valid[SW_DEFAULT] != 0 {
+            out.push(SW_OP_DEFAULT)
+        }
+    } else if c == 'w' {
+        if valid[SW_WHERE] != 0 {
+            out.push(SW_OP_WHERE)
+        }
+    } else if c == 'e' {
+        if valid[SW_ELSE] != 0 {
+            out.push(SW_OP_ELSE)
+        }
+    } else if c == 'c' {
+        if valid[SW_CATCH] != 0 {
+            out.push(SW_OP_CATCH)
+        }
+    } else if c == 'a' {
+        if valid[SW_AS] != 0 {
+            out.push(SW_OP_AS)
+        }
+        if valid[SW_AS_QUEST] != 0 {
+            out.push(SW_OP_AS_QUESTION)
+        }
+        if valid[SW_AS_BANG] != 0 {
+            out.push(SW_OP_AS_BANG)
+        }
+        if valid[SW_ASYNC] != 0 {
+            out.push(SW_OP_ASYNC)
+        }
+    }
+}
+
+/// One pass over the operators the grammar keeps for itself, which no custom operator may be.
+/// `reserved[op]` is 1 while `op` still matches what was read and 2 once it matches it whole.
+/// [[SW_RESERVED_INIT]] marks those that start with `c`; [[SW_RESERVED_STEP]] takes `c` as the
+/// character at `str_idx`; [[SW_RESERVED_INFIX]] answers whether `!=`, `!==` or `~=` matched whole.
+priv fn sw_reserved(mut reserved: Vec<u8>, mode: u8, str_idx: u64, c: u32) -> bool {
+    let table = b"/ = - + ! * % < > & | ^ ? ~ . .. -> /* */ += -= *= /= %= >> << ++ -- === ... ..< != !== <= >= ~= &+ &- &* &<< &>> <<= >>= &= |= ^= &+= &-= &*= &<<= &>>="
+    let p: u64 = 0
+    let op: u64 = 0
+    while p < table.len() && op < SW_RESERVED_OP_COUNT {
+        let e = p
+        while e < table.len() && table[e] != ' ' {
+            e += 1
+        }
+        let n = e - p
+        if mode == SW_RESERVED_INIT {
+            reserved[op] = if table[p].to_u32() == c { 1 } else { 0 }
+        } else if mode == SW_RESERVED_STEP {
+            if reserved[op] != 0 {
+                if str_idx >= n || table[p + str_idx].to_u32() != c {
+                    reserved[op] = 0
+                } else if str_idx + 1 == n {
+                    reserved[op] = 2
+                }
+            }
+        } else if reserved[op] == 2 && (table[p] == '!' || table[p] == '~') && n > 1 {
+            return true
+        }
+        p = e + 1
+        op += 1
+    }
+    false
+}
+
+priv fn sw_eat_operators(
+    mut lex: tree_sitter.ExtLexer,
+    src: [u8],
+    valid: [u8],
+    mark_end: bool,
+    token_is_immediate: bool,
+    prior_char: u32,
+    mut symbol: u64,
+    mut infix_reserved: bool,
+) -> bool {
+    let first = if prior_char != 0 { prior_char } else { la(lex) }
+    // A `!` right after an expression is a postfix operator of its own, whatever follows: `a!?.b`
+    // unwraps, then chains, and `a!=b` is `a! = b`.
+    if token_is_immediate && prior_char == 0 && first == '!' && valid[SW_POSTFIX_BANG] != 0 && valid[SW_FAKE_TRY_BANG] == 0 {
+        adv(mut lex, src)
+        if mark_end {
+            mark(mut lex)
+        }
+        symbol = SW_POSTFIX_BANG
+        return true
+    }
+    let custom = valid[SW_CUSTOM_OPERATOR] != 0 && sw_legal_custom_operator(0, first, first)
+    let cands: Vec<u8> = []
+    sw_fixed_candidates(first, valid, token_is_immediate && prior_char == 0, mut cands)
+    let count = cands.len()
+    if count == 0 && !custom {
+        return false
+    }
+    let reserved: Vec<u8> = []
+    if custom {
+        reserved = Vec.filled<u8>(SW_RESERVED_OP_COUNT, 0)
+        let _ = sw_reserved(mut reserved, SW_RESERVED_INIT, 0, first)
+    }
+    let last_examined = first
+    let str_idx: u64 = if prior_char != 0 { 1 } else { 0 }
+    let full_match = SW_OP_NONE
+    loop {
+        let ci: u64 = 0
+        while ci < count {
+            let op = cands[ci]
+            let want = sw_op_char(op, str_idx)
+            if want == 0 {
+                // The operator is read whole: it stands only if what follows may follow it.
+                let term = sw_op_terminators(op)
+                let c = la(lex)
+                let symbol_next = sw_operator_symbol(c)
+                let refused = (symbol_next && term == SW_TERM_OPERATOR_SYMBOLS)
+                    || ((symbol_next || c == '.') && term == SW_TERM_OPERATOR_OR_DOT)
+                    || (sw_alnum(c) && term == SW_TERM_ALPHANUMERIC)
+                    || (!ws(c) && term == SW_TERM_NON_WHITESPACE)
+                    || (term == SW_TERM_OPERAND && !sw_ends_operand(lex))
+                if !refused {
+                    full_match = op
+                    if mark_end {
+                        mark(mut lex)
+                    }
+                }
+            }
+            if want == 0 || want != la(lex) {
+                count -= 1
+                cands[ci] = cands[count]
+                continue
+            }
+            ci += 1
+        }
+        if custom {
+            let _ = sw_reserved(mut reserved, SW_RESERVED_STEP, str_idx, la(lex))
+        }
+        custom = custom && sw_legal_custom_operator(str_idx, first, la(lex))
+        let fixed_left = count
+        if fixed_left == 0 {
+            if !custom {
+                break
+            }
+            if mark_end && full_match == SW_OP_NONE {
+                mark(mut lex)
+            }
+        }
+        last_examined = la(lex)
+        adv(mut lex, src)
+        str_idx += 1
+        if fixed_left == 0 && !sw_legal_custom_operator(str_idx, first, la(lex)) {
+            break
+        }
+    }
+    if full_match != SW_OP_NONE {
+        // In `try!` the `!` is the grammar's, read as an immediate token.
+        if full_match == SW_OP_BANG && valid[SW_FAKE_TRY_BANG] != 0 {
+            return false
+        }
+        let matched = sw_op_symbol(full_match)
+        if matched == SW_NIL_COALESCING && valid[SW_DOUBLE_OPTIONAL] != 0 {
+            if !token_is_immediate && valid[SW_NIL_COALESCING] == 0 {
+                return false
+            }
+            matched = if token_is_immediate { SW_DOUBLE_OPTIONAL } else { SW_NIL_COALESCING }
+        }
+        symbol = matched
+        return true
+    }
+    if custom {
+        let any_reserved = false
+        for r in reserved {
+            if r == 2 {
+                any_reserved = true
+            }
+        }
+        if !any_reserved {
+            if (last_examined != '<' || ws(la(lex))) && mark_end {
+                mark(mut lex)
+            }
+            symbol = SW_CUSTOM_OPERATOR
+            return true
+        }
+        // `!=`, `!==` and `~=` are the grammar's, and only infix: after a line break they go on
+        // with the line before.
+        if sw_reserved(mut reserved, SW_RESERVED_INFIX, 0, 0) {
+            infix_reserved = true
+        }
+    }
+    false
+}
+
+priv fn sw_eat_comment(mut lex: tree_sitter.ExtLexer, src: [u8], mark_end: bool, mut symbol: u64) -> u8 {
+    if la(lex) != '/' {
+        return SW_CONTINUE_NOTHING
+    }
+    adv(mut lex, src)
+    if la(lex) != '*' {
+        return SW_CONTINUE_SLASH_CONSUMED
+    }
+    adv(mut lex, src)
+    let after_star = false
+    let depth: u32 = 1
+    loop {
+        let c = la(lex)
+        if c == 0 {
+            return SW_STOP_END_OF_FILE
+        }
+        adv(mut lex, src)
+        if c == '*' {
+            after_star = true
+        } else if c == '/' && after_star {
+            after_star = false
+            depth -= 1
+            if depth == 0 {
+                if mark_end {
+                    mark(mut lex)
+                }
+                symbol = SW_BLOCK_COMMENT
+                return SW_STOP_TOKEN
+            }
+        } else if c == '/' {
+            if la(lex) == '*' {
+                depth += 1
+                adv(mut lex, src)
+            }
+        } else {
+            after_star = false
+        }
+    }
+}
+
+/// Whether the braces at the lexer hold the observers of a property: `{ willSet` or `{ didSet`.
+/// Reads on past the brace, so whoever asks has marked the end of its token before.
+priv fn sw_observers_follow(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    adv(mut lex, src)
+    while ws(la(lex)) {
+        adv(mut lex, src)
+    }
+    let will = true
+    let did = true
+    let at: u64 = 0
+    while will || did {
+        for which in 0..2u64 {
+            if !(if which == 0 { will } else { did }) {
+                continue
+            }
+            let want = word_char(b"willSet didSet", which, at)
+            let alive = want == la(lex)
+            if want == 0 {
+                if !sw_alnum(la(lex)) && la(lex) != '_' {
+                    return true
+                }
+                alive = false
+            }
+            if which == 0 {
+                will = alive
+            } else {
+                did = alive
+            }
+        }
+        adv(mut lex, src)
+        at += 1
+    }
+    false
+}
+
+/// The compiler directive after a `#`: `if`, `elseif`, `else` or `endif`, else [[SW_HASH_SYMBOL]].
+priv fn sw_directive(mut lex: tree_sitter.ExtLexer, src: [u8]) -> u64 {
+    let possible: Vec<bool> = [true, true, true, true]
+    let str_idx: u64 = 0
+    let full_match = SW_HASH_SYMBOL
+    loop {
+        let left: u64 = 0
+        for d in 0..4u64 {
+            if !possible[d] {
+                continue
+            }
+            let want = word_char(b"if elseif else endif", d, str_idx)
+            if want == 0 {
+                full_match = SW_DIRECTIVE_IF + d
+                mark(mut lex)
+            }
+            // A word read whole is done; the C scanner reads past its end here when the source ends too.
+            if want == 0 || want != la(lex) {
+                possible[d] = false
+                continue
+            }
+            left += 1
+        }
+        if left == 0 {
+            break
+        }
+        adv(mut lex, src)
+        str_idx += 1
+    }
+    full_match
+}
+
+priv fn sw_eat_whitespace(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8], mut symbol: u64) -> u8 {
+    let directive = SW_CONTINUE_NOTHING
+    let semi_is_valid = valid[SW_IMPLICIT_SEMI] != 0 && valid[SW_EXPLICIT_SEMI] != 0
+    let lookahead = la(lex)
+    while sw_wspace(lookahead) {
+        if lookahead == ';' {
+            if semi_is_valid {
+                directive = SW_STOP_TOKEN
+                adv(mut lex, src)
+                // Whitespace before the `;` marked the token's end before it: the token is the
+                // `;`, so it ends after.
+                mark(mut lex)
+            }
+            break
+        }
+        skip(mut lex, src)
+        mark(mut lex)
+        if directive == SW_CONTINUE_NOTHING && (lookahead == '\n' || lookahead == '\r') {
+            directive = SW_CONTINUE_TOKEN
+        }
+        lookahead = la(lex)
+    }
+    if directive == SW_CONTINUE_TOKEN && lookahead == '/' {
+        let seen_line_comment = false
+        while la(lex) == '/' {
+            // This may be a comment: find out, and look at what comes after it, which may
+            // suppress the newline.
+            let comment_symbol: u64 = 0
+            let comment = sw_eat_comment(mut lex, src, false, mut comment_symbol)
+            if comment == SW_STOP_TOKEN {
+                // A block comment is this scanner's to emit, unless a line comment was passed
+                // on the way, which would be lumped into it.
+                if !seen_line_comment {
+                    mark(mut lex)
+                    symbol = comment_symbol
+                    return SW_STOP_TOKEN
+                }
+            } else if comment == SW_STOP_END_OF_FILE {
+                return SW_STOP_END_OF_FILE
+            } else if comment == SW_CONTINUE_SLASH_CONSUMED {
+                // A slash was eaten: say nothing was seen, and the next pass takes it from after
+                // the newline.
+                return SW_CONTINUE_SLASH_CONSUMED
+            } else if la(lex) == '/' {
+                seen_line_comment = true
+                while la(lex) != '\n' && la(lex) != 0 {
+                    skip(mut lex, src)
+                }
+            } else if ws(la(lex)) {
+                return SW_STOP_NOTHING
+            }
+            while ws(la(lex)) {
+                skip(mut lex, src)
+            }
+        }
+        let operator_symbol: u64 = 0
+        let infix_reserved = false
+        let saw_operator = sw_eat_operators(mut lex, src, valid, false, false, 0, mut operator_symbol, mut infix_reserved)
+        if saw_operator || infix_reserved {
+            // The operator suppresses the newline.
+            return SW_STOP_NOTHING
+        }
+        // The implicit newline becomes an explicit one, so operators are not looked for again.
+        symbol = SW_IMPLICIT_SEMI
+        directive = SW_STOP_TOKEN
+    }
+    // These characters are not consumed, and still suppress the semicolon.
+    if directive == SW_CONTINUE_TOKEN
+        && (lookahead == '?' || lookahead == ':' || lookahead == '{' || lookahead == '&' || lookahead == '|'
+            || lookahead == '^' || lookahead == '<' || lookahead == '>')
+    {
+        return SW_CONTINUE_NOTHING
+    }
+    if semi_is_valid && directive != SW_CONTINUE_NOTHING {
+        // A compiler directive valid here wins over an implicit semicolon: as the first member of
+        // a type body, after a `{`, the semicolon has no place in the grammar. Between two members
+        // the directive is not valid until the semicolon is read. A `#` that starts no directive,
+        // as in `#warning("…")`, leaves the semicolon: the token ends where it was marked.
+        let directive_is_valid = valid[SW_DIRECTIVE_IF] != 0 || valid[SW_DIRECTIVE_ELSEIF] != 0
+            || valid[SW_DIRECTIVE_ELSE] != 0 || valid[SW_DIRECTIVE_ENDIF] != 0
+        if lookahead == '#' && directive_is_valid {
+            adv(mut lex, src)
+            let found_directive = sw_directive(mut lex, src)
+            if found_directive != SW_HASH_SYMBOL && valid[found_directive] != 0 {
+                symbol = found_directive
+                return SW_STOP_TOKEN
+            }
+        }
+        symbol = if lookahead == ';' { SW_EXPLICIT_SEMI } else { SW_IMPLICIT_SEMI }
+        return directive
+    }
+    SW_CONTINUE_NOTHING
+}
+
+priv fn sw_eat_raw_str_part(mut hashes: u32, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8], mut symbol: u64) -> bool {
+    let hash_count = hashes
+    if valid[SW_RAW_STR_PART] == 0 {
+        return false
+    }
+    if hash_count == 0 {
+        // The first part of a raw string: count its hashes.
+        while la(lex) == '#' {
+            hash_count += 1
+            adv(mut lex, src)
+        }
+        if hash_count == 0 {
+            return false
+        }
+        if la(lex) == '"' {
+            adv(mut lex, src)
+        } else if hash_count == 1 {
+            mark(mut lex)
+            symbol = sw_directive(mut lex, src)
+            return true
+        } else {
+            return false
+        }
+    } else if valid[SW_RAW_STR_CONTINUING] == 0 {
+        // Past an interpolation the grammar marks that the string goes on; without the mark it
+        // does not.
+        return false
+    }
+    // Anything but `hash_count` hashes in a row is the string's text, and the character before
+    // the hashes says what they mean. A `\#(` is left for the grammar, so the part ends before it.
+    while la(lex) != 0 {
+        let last_char: u32 = 0
+        mark(mut lex)
+        while la(lex) != '#' && la(lex) != 0 {
+            // The C scanner keeps the character in a byte.
+            last_char = la(lex) & 255
+            adv(mut lex, src)
+            // A `\` is not consumed, unless it follows another, which is a literal `\`.
+            if last_char != '\\' || la(lex) == '\\' {
+                mark(mut lex)
+            }
+        }
+        let run: u32 = 0
+        while la(lex) == '#' && run < hash_count {
+            run += 1
+            adv(mut lex, src)
+        }
+        if run == hash_count {
+            if last_char == '\\' && la(lex) == '(' {
+                // An interpolation: its characters are the grammar's.
+                symbol = SW_RAW_STR_PART
+                hashes = hash_count
+                return true
+            }
+            if last_char == '"' {
+                // The string ends on its last hash.
+                mark(mut lex)
+                symbol = SW_RAW_STR_END_PART
+                hashes = 0
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn sw_scan(mut hashes: u32, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    // A string's text is the grammar's: `"/* a */"` holds no comment. Where a statement could end
+    // too, the parser is recovering from an error and anything is valid.
+    if valid[SW_INSIDE_STRING] != 0 && valid[SW_IMPLICIT_SEMI] == 0 {
+        return false
+    }
+    // A directive ends at the end of its line.
+    if valid[SW_DIRECTIVE_END] != 0 && valid[SW_IMPLICIT_SEMI] == 0 {
+        while la(lex) == ' ' || la(lex) == '\t' {
+            skip(mut lex, src)
+        }
+        if la(lex) == '\n' || la(lex) == '\r' || eof(lex) {
+            mark(mut lex)
+            return found(mut lex, SW_DIRECTIVE_END)
+        }
+    }
+    let token_is_immediate = !sw_wspace(la(lex))
+    let ws_symbol: u64 = 0
+    let ws_directive = sw_eat_whitespace(mut lex, src, valid, mut ws_symbol)
+    if ws_directive == SW_STOP_TOKEN {
+        return found(mut lex, ws_symbol)
+    }
+    if ws_directive == SW_STOP_NOTHING || ws_directive == SW_STOP_END_OF_FILE {
+        return false
+    }
+    // A `{` opens a body where one can start, as after the condition of an `if`: Swift reads no
+    // trailing closure there. After a property's value it opens its observers if `willSet` or
+    // `didSet` follows. Anywhere else it opens a trailing closure.
+    if la(lex) == '{' {
+        mark(mut lex)
+        if valid[SW_BODY_OPEN] != 0 {
+            return found(mut lex, SW_BODY_OPEN)
+        }
+        if valid[SW_OBSERVERS_OPEN] != 0 && sw_observers_follow(mut lex, src) {
+            return found(mut lex, SW_OBSERVERS_OPEN)
+        }
+        if valid[SW_CLOSURE_OPEN] != 0 {
+            return found(mut lex, SW_CLOSURE_OPEN)
+        }
+        return false
+    }
+    let has_ws_result = ws_directive == SW_CONTINUE_TOKEN
+    // Comments come before custom operators, so that those are not read as comments.
+    let comment_symbol: u64 = 0
+    let comment = if ws_directive == SW_CONTINUE_SLASH_CONSUMED {
+        ws_directive
+    } else {
+        sw_eat_comment(mut lex, src, true, mut comment_symbol)
+    }
+    if comment == SW_STOP_TOKEN {
+        mark(mut lex)
+        return found(mut lex, comment_symbol)
+    }
+    if comment == SW_STOP_END_OF_FILE {
+        return false
+    }
+    // Operators that may suppress the whitespace.
+    let operator_symbol: u64 = 0
+    let infix_reserved = false
+    let prior: u32 = if comment == SW_CONTINUE_SLASH_CONSUMED { '/' } else { 0 }
+    let saw_operator = sw_eat_operators(mut lex, src, valid, !has_ws_result, token_is_immediate, prior, mut operator_symbol, mut infix_reserved)
+    if saw_operator && (!has_ws_result || sw_cross_semi_token(operator_symbol)) {
+        if has_ws_result {
+            mark(mut lex)
+        }
+        return found(mut lex, operator_symbol)
+    }
+    // `\n    != nil`: the line break is no semicolon, and the grammar reads the operator.
+    if has_ws_result && infix_reserved {
+        return false
+    }
+    if has_ws_result {
+        // The end stays where it was marked: operators may have been read past it.
+        return found(mut lex, ws_symbol)
+    }
+    // This consumes any `#` it sees, so it comes last, after special literals and selectors.
+    let raw_symbol: u64 = 0
+    if sw_eat_raw_str_part(mut hashes, mut lex, src, valid, mut raw_symbol) {
+        return found(mut lex, raw_symbol)
+    }
+    // A directive can stand where no raw string can start, as between an attribute and its
+    // declaration.
+    let directive_is_valid = valid[SW_DIRECTIVE_IF] != 0 || valid[SW_DIRECTIVE_ELSEIF] != 0
+        || valid[SW_DIRECTIVE_ELSE] != 0 || valid[SW_DIRECTIVE_ENDIF] != 0
+    if valid[SW_RAW_STR_PART] == 0 && directive_is_valid && la(lex) == '#' {
+        adv(mut lex, src)
+        mark(mut lex)
+        let found_directive = sw_directive(mut lex, src)
+        if found_directive != SW_HASH_SYMBOL && valid[found_directive] != 0 {
+            return found(mut lex, found_directive)
+        }
+    }
+    false
+}
+
+priv fn swift_scan(mut state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    if valid.len() < SW_TOKEN_COUNT {
+        return false
+    }
+    let hashes: u32 = 0
+    if state.len() >= 4 {
+        hashes = (state[0].to_u32() << 24) | (state[1].to_u32() << 16) | (state[2].to_u32() << 8) | state[3].to_u32()
+    }
+    let ok = sw_scan(mut hashes, mut lex, src, valid)
+    state.clear()
+    state.push((hashes >> 24).to_u8())
+    state.push(((hashes >> 16) & 255).to_u8())
+    state.push(((hashes >> 8) & 255).to_u8())
+    state.push((hashes & 255).to_u8())
+    ok
+}

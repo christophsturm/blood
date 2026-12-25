@@ -1,0 +1,1629 @@
+/// Builds a `.bstb` v2 table from the `src/parser.c` that `tree-sitter generate` writes, so a
+/// grammar (a fork included) loads with [[load_language]] without a C toolchain. It reads the
+/// generated tables as text and never runs the C. The two lexer functions are rebuilt by asking,
+/// for each state, what its conditions answer for every ASCII byte and for every span between the
+/// code points they mention.
+namespace tree_sitter
+
+/// `parser.c` did not have the shape `tree-sitter generate` writes; `at` is the byte offset.
+pub struct BadParserC {
+    pub msg: str,
+    pub at: u64,
+}
+
+priv const CT_EOF: u8 = 0
+priv const CT_IDENT: u8 = 1
+priv const CT_NUM: u8 = 2
+priv const CT_STR: u8 = 3
+priv const CT_PUNCT: u8 = 4
+
+priv const OP_EQ: u8 = 0
+priv const OP_NE: u8 = 1
+priv const OP_LT: u8 = 2
+priv const OP_LE: u8 = 3
+priv const OP_GT: u8 = 4
+priv const OP_GE: u8 = 5
+
+priv const CP_END: u32 = 1114112
+
+/// The most cells one generated table may hold, as [[load_language]] caps the parse table.
+priv const MAX_EXTRACT_CELLS: u64 = 16_777_216
+
+/// One C token. `num` is a number's or character's value, or a punctuation mark's byte (with a
+/// second byte above it for `==`, `!=`, `<=`, `>=`, `&&`, `||` and `->`). A string's span is its
+/// contents, without the quotes.
+@derive(Copy)
+priv struct CTok {
+    priv kind: u8,
+    priv start: u64,
+    priv end: u64,
+    priv num: u64,
+}
+
+@derive(Copy)
+priv struct CScan {
+    priv pos: u64,
+    priv tok: CTok,
+}
+
+/// Names the file has given a value so far (`#define`s, enum members, `true` and `false`), and the
+/// character sets the lexer functions test against.
+priv struct CEnv {
+    priv idents: Map<Vec<u8>, u64>,
+    priv sets: Map<Vec<u8>, u64>,
+    priv set_start: Vec<u32>,
+    priv set_len: Vec<u32>,
+    priv set_lo: Vec<u32>,
+    priv set_hi: Vec<u32>,
+}
+
+@derive(Copy)
+priv enum CNode {
+    True,
+    Eof,
+    Cmp { op: u8, k: u32 },
+    InSet { set: u32 },
+    Not { a: u32 },
+    And { a: u32, b: u32 },
+    Or { a: u32, b: u32 },
+}
+
+/// One generated lexer function: per state the token it accepts and its statements in order, each
+/// a condition and the state it advances to (with [[LEX_SKIP_FLAG]] for `SKIP`).
+priv struct LexFn {
+    priv accept: Vec<u16>,
+    priv stmt_start: Vec<u32>,
+    priv stmt_len: Vec<u32>,
+    priv stmt_cond: Vec<u32>,
+    priv stmt_act: Vec<u16>,
+    priv nodes: Vec<CNode>,
+}
+
+priv struct DfaBytes {
+    priv states: std.bytes.Bytes,
+    priv runs: std.bytes.Bytes,
+    priv ranges: std.bytes.Bytes,
+    priv state_count: u32,
+    priv run_count: u32,
+    priv range_count: u32,
+}
+
+priv struct Extract {
+    priv name: Vec<u8>,
+    priv sym_names: Vec<Vec<u8>>,
+    priv sym_meta: Vec<u8>,
+    priv field_names: Vec<Vec<u8>>,
+    priv fm_slices: Vec<u16>,
+    priv fm_entries: std.bytes.Bytes,
+    priv fm_count: u32,
+    priv alias_seq: Vec<u16>,
+    priv primary: Vec<u16>,
+    priv has_primary: bool,
+    priv main_lex: LexFn,
+    priv kw_lex: LexFn,
+    priv lex_modes: Vec<u16>,
+    priv rw_sets: u64,
+    priv rw: Vec<u16>,
+    priv large: Vec<u16>,
+    priv small: Vec<u16>,
+    priv small_map: Vec<u32>,
+    priv off_to_entry: Vec<u32>,
+    priv entries: std.bytes.Bytes,
+    priv entry_count: u32,
+    priv actions: std.bytes.Bytes,
+    priv action_count: u32,
+    priv ext_map: Vec<u16>,
+    priv ext_states: Vec<u8>,
+    priv ext_state_count: u64,
+    priv kw_token: u64,
+}
+
+priv fn new_lex_fn() -> LexFn {
+    LexFn { accept: [], stmt_start: [], stmt_len: [], stmt_cond: [], stmt_act: [], nodes: [] }
+}
+
+priv fn c_is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn c_hex_val(b: u8) -> u64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u64() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u64() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u64() + 10 }
+    16
+}
+
+/// The value of an escape, read from the byte after its backslash.
+priv fn c_escape(src: [u8], mut p: u64) -> u64 fails { BadParserC } {
+    let n = src.len()
+    if p >= n {
+        fail BadParserC { msg: "unterminated escape", at: p }
+    }
+    let b = src[p]
+    p += 1
+    if b == 'n' { return 10 }
+    if b == 't' { return 9 }
+    if b == 'r' { return 13 }
+    if b == 'f' { return 12 }
+    if b == 'v' { return 11 }
+    if b == 'b' { return 8 }
+    if b == 'a' { return 7 }
+    if b == 'e' { return 27 }
+    if b == 'x' {
+        let v: u64 = 0
+        while p < n && c_hex_val(src[p]) < 16 {
+            v = v * 16 + c_hex_val(src[p])
+            p += 1
+        }
+        return v
+    }
+    if b >= '0' && b <= '7' {
+        let v: u64 = (b - '0').to_u64()
+        let digits: u64 = 1
+        while digits < 3 && p < n && src[p] >= '0' && src[p] <= '7' {
+            v = v * 8 + (src[p] - '0').to_u64()
+            p += 1
+            digits += 1
+        }
+        return v
+    }
+    b.to_u64()
+}
+
+priv fn c_next(src: [u8], mut s: CScan) fails { BadParserC } {
+    let n = src.len()
+    let p = s.pos
+    loop {
+        while p < n && (src[p] == ' ' || src[p] == '\n' || src[p] == '\t' || src[p] == '\r') {
+            p += 1
+        }
+        if p + 1 < n && src[p] == '/' && src[p + 1] == '/' {
+            while p < n && src[p] != '\n' {
+                p += 1
+            }
+            continue
+        }
+        if p + 1 < n && src[p] == '/' && src[p + 1] == '*' {
+            p += 2
+            while p + 1 < n && !(src[p] == '*' && src[p + 1] == '/') {
+                p += 1
+            }
+            p = if p + 1 < n { p + 2 } else { n }
+            continue
+        }
+        break
+    }
+    if p >= n {
+        s.pos = n
+        s.tok = CTok { kind: CT_EOF, start: n, end: n, num: 0 }
+        return
+    }
+    let b = src[p]
+    let start = p
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' {
+        while p < n && c_is_ident_byte(src[p]) {
+            p += 1
+        }
+        s.tok = CTok { kind: CT_IDENT, start: start, end: p, num: 0 }
+    } else if b >= '0' && b <= '9' {
+        let v: u64 = 0
+        if b == '0' && p + 1 < n && (src[p + 1] == 'x' || src[p + 1] == 'X') {
+            p += 2
+            while p < n && c_hex_val(src[p]) < 16 {
+                v = v * 16 + c_hex_val(src[p])
+                p += 1
+            }
+        } else {
+            while p < n && src[p] >= '0' && src[p] <= '9' {
+                v = v * 10 + (src[p] - '0').to_u64()
+                p += 1
+            }
+        }
+        while p < n && (src[p] == 'u' || src[p] == 'U' || src[p] == 'l' || src[p] == 'L') {
+            p += 1
+        }
+        s.tok = CTok { kind: CT_NUM, start: start, end: p, num: v }
+    } else if b == '\'' {
+        p += 1
+        let v: u64 = 0
+        if p < n && src[p] == '\\' {
+            p += 1
+            v = c_escape(src, mut p)?
+        } else if p < n {
+            v = src[p].to_u64()
+            p += 1
+        }
+        if p >= n || src[p] != '\'' {
+            fail BadParserC { msg: "unterminated character literal", at: start }
+        }
+        p += 1
+        s.tok = CTok { kind: CT_NUM, start: start, end: p, num: v }
+    } else if b == '"' {
+        p += 1
+        let cs = p
+        while p < n && src[p] != '"' {
+            if src[p] == '\\' {
+                p += 1
+            }
+            p += 1
+        }
+        if p >= n {
+            fail BadParserC { msg: "unterminated string literal", at: start }
+        }
+        s.tok = CTok { kind: CT_STR, start: cs, end: p, num: 0 }
+        p += 1
+    } else {
+        let v = b.to_u64()
+        p += 1
+        if p < n {
+            let c = src[p]
+            let cmp = (b == '=' || b == '!' || b == '<' || b == '>') && c == '='
+            if cmp || (b == '&' && c == '&') || (b == '|' && c == '|') || (b == '-' && c == '>') {
+                v = v | (c.to_u64() << 8)
+                p += 1
+            }
+        }
+        s.tok = CTok { kind: CT_PUNCT, start: start, end: p, num: v }
+    }
+    s.pos = p
+}
+
+@inline
+priv fn c_is(t: CTok, ch: u8) -> bool {
+    t.kind == CT_PUNCT && t.num == ch.to_u64()
+}
+
+@inline
+priv fn c_is2(t: CTok, a: u8, b: u8) -> bool {
+    t.kind == CT_PUNCT && t.num == (a.to_u64() | (b.to_u64() << 8))
+}
+
+@inline
+priv fn tok_is(src: [u8], t: CTok, w: [u8]) -> bool {
+    t.kind == CT_IDENT && src[t.start..t.end].eq(w)
+}
+
+priv fn c_expect(src: [u8], mut s: CScan, ch: u8) fails { BadParserC } {
+    if !c_is(s.tok, ch) {
+        fail BadParserC { msg: "unexpected token in parser.c", at: s.tok.start }
+    }
+    c_next(src, mut s)?
+}
+
+priv fn c_accept(src: [u8], mut s: CScan, ch: u8) -> bool fails { BadParserC } {
+    if !c_is(s.tok, ch) {
+        return false
+    }
+    c_next(src, mut s)?
+    true
+}
+
+priv fn env_value(env: CEnv, name: [u8]) -> Option<u64> {
+    let ix = env.idents.index_of_slice_opt(name) ?? return .None
+    .Some(env.idents.values_view()[ix])
+}
+
+/// A dimension the file defines, 0 when it defines none. Capped at 32 bits, which a `.bstb` header
+/// holds and whose products fit 64.
+priv fn env_count(env: CEnv, name: [u8]) -> u64 {
+    let v = env_value(env, name) ?? 0
+    if v > MAX_U32 { MAX_U32 } else { v }
+}
+
+/// `n` as a number of cells to allocate or an index to grow to, refused past [[MAX_EXTRACT_CELLS]].
+priv fn c_cells(n: u64, at: u64) -> u64 fails { BadParserC } {
+    if n > MAX_EXTRACT_CELLS {
+        fail BadParserC { msg: "table larger than this package reads", at: at }
+    }
+    n
+}
+
+/// A constant: a number, a character, a name the file gave a value, or `-` before one.
+priv fn c_const(env: CEnv, src: [u8], mut s: CScan) -> u64 fails { BadParserC } {
+    let t = s.tok
+    if c_is(t, '-') {
+        c_next(src, mut s)?
+        let v = c_const(env, src, mut s)?
+        return 0u64.wrapping_sub(v)
+    }
+    if t.kind == CT_NUM {
+        c_next(src, mut s)?
+        return t.num
+    }
+    if t.kind == CT_IDENT {
+        let v = env_value(env, src[t.start..t.end]) ?? fail BadParserC { msg: "name without a value in parser.c", at: t.start }
+        c_next(src, mut s)?
+        return v
+    }
+    fail BadParserC { msg: "expected a constant in parser.c", at: t.start }
+}
+
+/// The argument of a one-argument macro call whose name is the current token.
+priv fn c_call1(env: CEnv, src: [u8], mut s: CScan) -> u64 fails { BadParserC } {
+    c_next(src, mut s)?
+    c_expect(src, mut s, '(')?
+    let v = c_const(env, src, mut s)?
+    c_expect(src, mut s, ')')?
+    v
+}
+
+/// A table cell: `ACTIONS(n)`, `STATE(n)` or a plain constant.
+priv fn c_cell(env: CEnv, src: [u8], mut s: CScan) -> u64 fails { BadParserC } {
+    let t = s.tok
+    if tok_is(src, t, b"ACTIONS") || tok_is(src, t, b"STATE") {
+        return c_call1(env, src, mut s)?
+    }
+    c_const(env, src, mut s)?
+}
+
+/// `[index] =`, where the index may be `STATE(n)` or `SMALL_STATE(n)`.
+priv fn c_index(env: CEnv, src: [u8], mut s: CScan) -> u64 fails { BadParserC } {
+    c_expect(src, mut s, '[')?
+    let t = s.tok
+    let v: u64 = 0
+    if tok_is(src, t, b"STATE") {
+        v = c_call1(env, src, mut s)?
+    } else if tok_is(src, t, b"SMALL_STATE") {
+        let raw = c_call1(env, src, mut s)?
+        let large = env_count(env, b"LARGE_STATE_COUNT")
+        if raw < large {
+            fail BadParserC { msg: "SMALL_STATE below LARGE_STATE_COUNT", at: t.start }
+        }
+        v = raw - large
+    } else {
+        v = c_const(env, src, mut s)?
+    }
+    c_expect(src, mut s, ']')?
+    c_expect(src, mut s, '=')?
+    v
+}
+
+/// After an array's name: its dimensions, then `= {`. `None` when the name was only a use; the
+/// first dimension when it is a definition (0 when unsized).
+priv fn c_array_open(env: CEnv, src: [u8], mut s: CScan) -> Option<u64> fails { BadParserC } {
+    c_next(src, mut s)?
+    let first: u64 = 0
+    let dims: u64 = 0
+    while c_is(s.tok, '[') {
+        c_next(src, mut s)?
+        if !c_is(s.tok, ']') {
+            let v = c_const(env, src, mut s)?
+            if dims == 0 {
+                first = if v > MAX_U32 { MAX_U32 } else { v }
+            }
+        }
+        if !c_is(s.tok, ']') {
+            return .None
+        }
+        c_next(src, mut s)?
+        dims += 1
+    }
+    if dims == 0 || !c_is(s.tok, '=') {
+        return .None
+    }
+    c_next(src, mut s)?
+    if !c_is(s.tok, '{') {
+        return .None
+    }
+    c_next(src, mut s)?
+    .Some(first)
+}
+
+priv fn c_unescape(src: [u8], t: CTok) -> Vec<u8> fails { BadParserC } {
+    let out = Vec.with_capacity<u8>(t.end - t.start)
+    let p = t.start
+    while p < t.end {
+        if src[p] == '\\' {
+            p += 1
+            let v = c_escape(src, mut p)?
+            out.push((v & 255).to_u8())
+        } else {
+            out.push(src[p])
+            p += 1
+        }
+    }
+    out
+}
+
+priv fn c_u16(v: u64, at: u64) -> u16 fails { BadParserC } {
+    if v > 65535 {
+        fail BadParserC { msg: "value does not fit 16 bits", at: at }
+    }
+    v.to_u16()
+}
+
+priv fn x_enum(mut env: CEnv, src: [u8], mut s: CScan) fails { BadParserC } {
+    c_next(src, mut s)?
+    if s.tok.kind == CT_IDENT {
+        c_next(src, mut s)?
+    }
+    if !c_is(s.tok, '{') {
+        return
+    }
+    c_next(src, mut s)?
+    let next: u64 = 0
+    while !c_is(s.tok, '}') {
+        let t = s.tok
+        if t.kind != CT_IDENT {
+            fail BadParserC { msg: "expected an enum member", at: t.start }
+        }
+        c_next(src, mut s)?
+        let v = next
+        if c_accept(src, mut s, '=')? {
+            v = c_const(env, src, mut s)?
+        }
+        env.idents.insert(src[t.start..t.end].to_vec(), v)
+        next = v + 1
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+/// `#define NAME 123` on the line the `#` token starts; every other directive is skipped.
+priv fn x_directive(mut env: CEnv, src: [u8], mut s: CScan) fails { BadParserC } {
+    let n = src.len()
+    let eol = s.tok.start
+    while eol < n && src[eol] != '\n' {
+        eol += 1
+    }
+    let line = CScan { pos: s.tok.end, tok: s.tok }
+    c_next(src, mut line)?
+    if tok_is(src, line.tok, b"define") && line.pos <= eol {
+        c_next(src, mut line)?
+        let name = line.tok
+        if name.kind == CT_IDENT && line.pos <= eol {
+            c_next(src, mut line)?
+            if line.tok.kind == CT_NUM && line.tok.end <= eol {
+                env.idents.insert(src[name.start..name.end].to_vec(), line.tok.num)
+            }
+        }
+    }
+    s.pos = eol
+    c_next(src, mut s)?
+}
+
+priv fn x_charset(mut env: CEnv, src: [u8], mut s: CScan) fails { BadParserC } {
+    c_next(src, mut s)?
+    let name = s.tok
+    if name.kind != CT_IDENT {
+        return
+    }
+    if c_array_open(env, src, mut s)? is .None {
+        return
+    }
+    let start = env.set_lo.len().to_u32()
+    while !c_is(s.tok, '}') {
+        c_expect(src, mut s, '{')?
+        let lo = c_const(env, src, mut s)?
+        c_expect(src, mut s, ',')?
+        let hi = c_const(env, src, mut s)?
+        c_expect(src, mut s, '}')?
+        env.set_lo.push(lo.to_u32())
+        env.set_hi.push(hi.to_u32())
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+    let id = env.set_start.len()
+    env.set_start.push(start)
+    env.set_len.push(env.set_lo.len().to_u32() - start)
+    env.sets.insert(src[name.start..name.end].to_vec(), id)
+}
+
+priv fn x_names(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<Vec<u8>>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        let i = c_cells(c_index(env, src, mut s)?, at)?
+        let t = s.tok
+        let v: Vec<u8> = []
+        if t.kind == CT_STR {
+            v = c_unescape(src, t)?
+        }
+        c_next(src, mut s)?
+        if out.len() <= i {
+            out.reserve(i + 1 - out.len())
+            while out.len() <= i {
+                out.push([])
+            }
+        }
+        out[i] = move v
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn x_metadata(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<u8>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        let i = c_cells(c_index(env, src, mut s)?, at)?
+        c_expect(src, mut s, '{')?
+        let m: u8 = 0
+        while !c_is(s.tok, '}') {
+            c_expect(src, mut s, '.')?
+            let f = s.tok
+            c_next(src, mut s)?
+            c_expect(src, mut s, '=')?
+            let v = c_const(env, src, mut s)?
+            if v != 0 && tok_is(src, f, b"visible") {
+                m = m | META_VISIBLE
+            }
+            if v != 0 && tok_is(src, f, b"named") {
+                m = m | META_NAMED
+            }
+            let _ = c_accept(src, mut s, ',')?
+        }
+        c_next(src, mut s)?
+        if out.len() <= i {
+            out.reserve(i + 1 - out.len())
+            while out.len() <= i {
+                out.push(0)
+            }
+        }
+        out[i] = m
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+/// `[i] = value,` rows into `out`, which the caller sized.
+priv fn x_indexed(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<u32>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        let i = c_index(env, src, mut s)?
+        let v = c_const(env, src, mut s)?
+        if i >= out.len() {
+            fail BadParserC { msg: "array index past its size", at: at }
+        }
+        out[i] = v.to_u32()
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn x_field_slices(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<u16>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        let i = c_index(env, src, mut s)?
+        c_expect(src, mut s, '{')?
+        let index: u64 = 0
+        let length: u64 = 0
+        while !c_is(s.tok, '}') {
+            c_expect(src, mut s, '.')?
+            let f = s.tok
+            c_next(src, mut s)?
+            c_expect(src, mut s, '=')?
+            let v = c_const(env, src, mut s)?
+            if tok_is(src, f, b"index") {
+                index = v
+            } else if tok_is(src, f, b"length") {
+                length = v
+            }
+            let _ = c_accept(src, mut s, ',')?
+        }
+        c_next(src, mut s)?
+        if i * 2 + 1 >= out.len() {
+            fail BadParserC { msg: "field map slice past PRODUCTION_ID_COUNT", at: at }
+        }
+        out[i * 2] = c_u16(index, at)?
+        out[i * 2 + 1] = c_u16(length, at)?
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn x_field_entries(env: CEnv, src: [u8], mut s: CScan, mut x: Extract) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        if c_is(s.tok, '[') {
+            let i = c_index(env, src, mut s)?
+            if i != x.fm_count.to_u64() {
+                fail BadParserC { msg: "field map entries out of order", at: at }
+            }
+        }
+        c_expect(src, mut s, '{')?
+        let fid = c_const(env, src, mut s)?
+        c_expect(src, mut s, ',')?
+        let child = c_const(env, src, mut s)?
+        let inherited: u64 = 0
+        if c_accept(src, mut s, ',')? && c_is(s.tok, '.') {
+            c_next(src, mut s)?
+            c_next(src, mut s)?
+            c_expect(src, mut s, '=')?
+            inherited = c_const(env, src, mut s)?
+            let _ = c_accept(src, mut s, ',')?
+        }
+        c_expect(src, mut s, '}')?
+        x.fm_entries.push_u16_le(c_u16(fid, at)?)
+        x.fm_entries.push_byte((child & 255).to_u8())
+        x.fm_entries.push_byte(if inherited != 0 { 1 } else { 0 })
+        x.fm_count += 1
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+/// `[row] = { [col] = value, ... },` rows into the `width`-wide grid `out`. A value that names no
+/// column (`{0}`) is skipped.
+priv fn x_grid(env: CEnv, src: [u8], mut s: CScan, width: u64, mut out: Vec<u16>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let row = c_index(env, src, mut s)?
+        c_expect(src, mut s, '{')?
+        let next: u64 = 0
+        while !c_is(s.tok, '}') {
+            let at = s.tok.start
+            let col = next
+            let named = c_is(s.tok, '[')
+            if named {
+                col = c_index(env, src, mut s)?
+            }
+            let v = c_cell(env, src, mut s)?
+            let cell = row * width + col
+            if cell >= out.len() || col >= width {
+                if named || v != 0 {
+                    fail BadParserC { msg: "table cell past its bounds", at: at }
+                }
+            } else {
+                out[cell] = c_u16(v, at)?
+            }
+            next = col + 1
+            let _ = c_accept(src, mut s, ',')?
+        }
+        c_next(src, mut s)?
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn x_lex_modes(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<u16>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        let i = c_index(env, src, mut s)?
+        c_expect(src, mut s, '{')?
+        let lex_state: u64 = 0
+        let ext: u64 = 0
+        let reserved: u64 = 0
+        if c_is(s.tok, '(') {
+            // `{(TSStateId)(-1),}`: a state that lexes nothing.
+            lex_state = 65535
+            while !c_is(s.tok, '}') {
+                if s.tok.kind == CT_EOF {
+                    fail BadParserC { msg: "unterminated lex mode", at: at }
+                }
+                c_next(src, mut s)?
+            }
+        }
+        while !c_is(s.tok, '}') {
+            c_expect(src, mut s, '.')?
+            let f = s.tok
+            c_next(src, mut s)?
+            c_expect(src, mut s, '=')?
+            let v = c_const(env, src, mut s)?
+            if tok_is(src, f, b"lex_state") {
+                lex_state = v
+            } else if tok_is(src, f, b"external_lex_state") {
+                ext = v
+            } else if tok_is(src, f, b"reserved_word_set_id") {
+                reserved = v
+            }
+            let _ = c_accept(src, mut s, ',')?
+        }
+        c_next(src, mut s)?
+        if i * 3 + 2 >= out.len() {
+            fail BadParserC { msg: "lex mode past STATE_COUNT", at: at }
+        }
+        out[i * 3] = c_u16(lex_state, at)?
+        out[i * 3 + 1] = c_u16(ext, at)?
+        out[i * 3 + 2] = c_u16(reserved, at)?
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn x_small_table(env: CEnv, src: [u8], mut s: CScan, mut out: Vec<u16>) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let at = s.tok.start
+        if c_is(s.tok, '[') {
+            let i = c_index(env, src, mut s)?
+            if i != out.len() {
+                fail BadParserC { msg: "small parse table out of order", at: at }
+            }
+        }
+        let v = c_cell(env, src, mut s)?
+        out.push(c_u16(v, at)?)
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn push_action(mut x: Extract, kind: u8, flags: u8, a: u16, b: u16, dp: u16) {
+    x.actions.push_byte(kind)
+    x.actions.push_byte(flags)
+    x.actions.push_u16_le(a)
+    x.actions.push_u16_le(b)
+    x.actions.push_u16_le(dp)
+    x.action_count += 1
+}
+
+priv fn x_actions(env: CEnv, src: [u8], mut s: CScan, mut x: Extract) fails { BadParserC } {
+    while !c_is(s.tok, '}') {
+        let t = s.tok
+        let at = t.start
+        if c_is(t, '[') {
+            let off = c_cells(c_index(env, src, mut s)?, at)?
+            c_expect(src, mut s, '{')?
+            c_expect(src, mut s, '.')?
+            c_next(src, mut s)?
+            c_expect(src, mut s, '=')?
+            c_expect(src, mut s, '{')?
+            let count: u64 = 0
+            let reusable: u64 = 0
+            while !c_is(s.tok, '}') {
+                c_expect(src, mut s, '.')?
+                let f = s.tok
+                c_next(src, mut s)?
+                c_expect(src, mut s, '=')?
+                let v = c_const(env, src, mut s)?
+                if tok_is(src, f, b"count") {
+                    count = v
+                } else if tok_is(src, f, b"reusable") {
+                    reusable = v
+                }
+                let _ = c_accept(src, mut s, ',')?
+            }
+            c_next(src, mut s)?
+            c_expect(src, mut s, '}')?
+            if count > 255 {
+                fail BadParserC { msg: "parse action entry holds more than 255 actions", at: at }
+            }
+            if x.off_to_entry.len() <= off {
+                x.off_to_entry.reserve(off + 1 - x.off_to_entry.len())
+                while x.off_to_entry.len() <= off {
+                    x.off_to_entry.push(std.u32.MAX)
+                }
+            }
+            x.off_to_entry[off] = x.entry_count
+            x.entries.push_u32_le(x.action_count)
+            x.entries.push_byte(count.to_u8())
+            x.entries.push_byte(if reusable != 0 { 1 } else { 0 })
+            x.entries.push_u16_le(0)
+            x.entry_count += 1
+        } else if tok_is(src, t, b"SHIFT") {
+            let st = c_call1(env, src, mut s)?
+            push_action(mut x, WIRE_SHIFT, 0, c_u16(st, at)?, 0, 0)
+        } else if tok_is(src, t, b"SHIFT_REPEAT") {
+            let st = c_call1(env, src, mut s)?
+            push_action(mut x, WIRE_SHIFT, WIRE_SHIFT_REPEAT, c_u16(st, at)?, 0, 0)
+        } else if tok_is(src, t, b"SHIFT_EXTRA") || tok_is(src, t, b"RECOVER") || tok_is(src, t, b"ACCEPT_INPUT") {
+            c_next(src, mut s)?
+            c_expect(src, mut s, '(')?
+            c_expect(src, mut s, ')')?
+            if tok_is(src, t, b"SHIFT_EXTRA") {
+                push_action(mut x, WIRE_SHIFT, WIRE_SHIFT_EXTRA, 0, 0, 0)
+            } else if tok_is(src, t, b"RECOVER") {
+                push_action(mut x, WIRE_RECOVER, 0, 0, 0, 0)
+            } else {
+                push_action(mut x, WIRE_ACCEPT, 0, 0, 0, 0)
+            }
+        } else if tok_is(src, t, b"REDUCE") {
+            c_next(src, mut s)?
+            c_expect(src, mut s, '(')?
+            let sym = c_const(env, src, mut s)?
+            c_expect(src, mut s, ',')?
+            let children = c_const(env, src, mut s)?
+            let dp: u64 = 0
+            let pid: u64 = 0
+            if c_accept(src, mut s, ',')? {
+                dp = c_const(env, src, mut s)?
+                if c_accept(src, mut s, ',')? {
+                    pid = c_const(env, src, mut s)?
+                }
+            }
+            c_expect(src, mut s, ')')?
+            if children > 255 {
+                fail BadParserC { msg: "reduce action pops more than 255 children", at: at }
+            }
+            push_action(mut x, WIRE_REDUCE, children.to_u8(), c_u16(sym, at)?, c_u16(pid, at)?, (dp & 65535).to_u16())
+        } else {
+            fail BadParserC { msg: "unknown parse action", at: at }
+        }
+        let _ = c_accept(src, mut s, ',')?
+    }
+    c_next(src, mut s)?
+}
+
+priv fn push_node(mut nodes: Vec<CNode>, node: CNode) -> u32 {
+    nodes.push(node)
+    (nodes.len() - 1).to_u32()
+}
+
+priv fn c_cmp_op(src: [u8], mut s: CScan) -> u8 fails { BadParserC } {
+    let t = s.tok
+    let op: u8 = if c_is2(t, '=', '=') {
+        OP_EQ
+    } else if c_is2(t, '!', '=') {
+        OP_NE
+    } else if c_is2(t, '<', '=') {
+        OP_LE
+    } else if c_is2(t, '>', '=') {
+        OP_GE
+    } else if c_is(t, '<') {
+        OP_LT
+    } else if c_is(t, '>') {
+        OP_GT
+    } else {
+        fail BadParserC { msg: "expected a comparison in a lexer condition", at: t.start }
+    }
+    c_next(src, mut s)?
+    op
+}
+
+priv fn c_cond_or(env: CEnv, src: [u8], mut s: CScan, mut nodes: Vec<CNode>) -> u32 fails { BadParserC } {
+    let a = c_cond_and(env, src, mut s, mut nodes)?
+    while c_is2(s.tok, '|', '|') {
+        c_next(src, mut s)?
+        let b = c_cond_and(env, src, mut s, mut nodes)?
+        a = push_node(mut nodes, CNode.Or { a: a, b: b })
+    }
+    a
+}
+
+priv fn c_cond_and(env: CEnv, src: [u8], mut s: CScan, mut nodes: Vec<CNode>) -> u32 fails { BadParserC } {
+    let a = c_cond_unary(env, src, mut s, mut nodes)?
+    while c_is2(s.tok, '&', '&') {
+        c_next(src, mut s)?
+        let b = c_cond_unary(env, src, mut s, mut nodes)?
+        a = push_node(mut nodes, CNode.And { a: a, b: b })
+    }
+    a
+}
+
+priv fn c_cond_unary(env: CEnv, src: [u8], mut s: CScan, mut nodes: Vec<CNode>) -> u32 fails { BadParserC } {
+    let t = s.tok
+    if c_is(t, '!') {
+        c_next(src, mut s)?
+        let a = c_cond_unary(env, src, mut s, mut nodes)?
+        return push_node(mut nodes, CNode.Not { a: a })
+    }
+    if c_is(t, '(') {
+        c_next(src, mut s)?
+        let a = c_cond_or(env, src, mut s, mut nodes)?
+        c_expect(src, mut s, ')')?
+        return a
+    }
+    if tok_is(src, t, b"eof") {
+        c_next(src, mut s)?
+        return push_node(mut nodes, CNode.Eof)
+    }
+    if tok_is(src, t, b"set_contains") {
+        c_next(src, mut s)?
+        c_expect(src, mut s, '(')?
+        let name = s.tok
+        let ix = env.sets.index_of_slice_opt(src[name.start..name.end]) ?? fail BadParserC { msg: "unknown character set", at: name.start }
+        let set = env.sets.values_view()[ix]
+        c_next(src, mut s)?
+        c_expect(src, mut s, ',')?
+        let _ = c_const(env, src, mut s)?
+        c_expect(src, mut s, ',')?
+        c_next(src, mut s)?
+        c_expect(src, mut s, ')')?
+        return push_node(mut nodes, CNode.InSet { set: set.to_u32() })
+    }
+    if tok_is(src, t, b"lookahead") {
+        c_next(src, mut s)?
+        let op = c_cmp_op(src, mut s)?
+        let k = c_const(env, src, mut s)?
+        return push_node(mut nodes, CNode.Cmp { op: op, k: k.to_u32() })
+    }
+    // `'a' <= lookahead`: the constant comes first, so the comparison turns round.
+    let k = c_const(env, src, mut s)?
+    let op = c_cmp_op(src, mut s)?
+    if !tok_is(src, s.tok, b"lookahead") {
+        fail BadParserC { msg: "expected `lookahead` in a lexer condition", at: s.tok.start }
+    }
+    c_next(src, mut s)?
+    let turned: u8 = if op == OP_LT {
+        OP_GT
+    } else if op == OP_LE {
+        OP_GE
+    } else if op == OP_GT {
+        OP_LT
+    } else if op == OP_GE {
+        OP_LE
+    } else {
+        op
+    }
+    push_node(mut nodes, CNode.Cmp { op: turned, k: k.to_u32() })
+}
+
+/// `ADVANCE(n);` or `SKIP(n);` as a lexer action.
+priv fn x_lex_jump(env: CEnv, src: [u8], mut s: CScan) -> u16 fails { BadParserC } {
+    let t = s.tok
+    let skip = tok_is(src, t, b"SKIP")
+    if !skip && !tok_is(src, t, b"ADVANCE") {
+        fail BadParserC { msg: "expected ADVANCE or SKIP", at: t.start }
+    }
+    let target = c_call1(env, src, mut s)?
+    c_expect(src, mut s, ';')?
+    if target > LEX_STATE_MASK.to_u64() {
+        fail BadParserC { msg: "lexer state past the 15-bit limit", at: t.start }
+    }
+    if skip { target.to_u16() | LEX_SKIP_FLAG } else { target.to_u16() }
+}
+
+priv fn x_lex_fn(env: CEnv, src: [u8], mut s: CScan, mut f: LexFn) fails { BadParserC } {
+    while !tok_is(src, s.tok, b"switch") {
+        if s.tok.kind == CT_EOF {
+            fail BadParserC { msg: "lexer function without a switch", at: s.tok.start }
+        }
+        c_next(src, mut s)?
+    }
+    while !c_is(s.tok, '{') {
+        c_next(src, mut s)?
+    }
+    c_next(src, mut s)?
+    loop {
+        let head = s.tok
+        if tok_is(src, head, b"default") {
+            break
+        }
+        if !tok_is(src, head, b"case") {
+            fail BadParserC { msg: "expected `case` in a lexer function", at: head.start }
+        }
+        c_next(src, mut s)?
+        let st = c_const(env, src, mut s)?
+        c_expect(src, mut s, ':')?
+        while f.accept.len() <= st {
+            f.accept.push(LEX_NO_ACCEPT)
+            f.stmt_start.push(f.stmt_cond.len().to_u32())
+            f.stmt_len.push(0)
+        }
+        f.stmt_start[st] = f.stmt_cond.len().to_u32()
+        loop {
+            let t = s.tok
+            if tok_is(src, t, b"case") || tok_is(src, t, b"default") {
+                break
+            }
+            if tok_is(src, t, b"ACCEPT_TOKEN") {
+                let sym = c_call1(env, src, mut s)?
+                c_expect(src, mut s, ';')?
+                f.accept[st] = c_u16(sym, t.start)?
+            } else if tok_is(src, t, b"END_STATE") {
+                c_next(src, mut s)?
+                c_expect(src, mut s, '(')?
+                c_expect(src, mut s, ')')?
+                c_expect(src, mut s, ';')?
+            } else if tok_is(src, t, b"ADVANCE_MAP") {
+                c_next(src, mut s)?
+                c_expect(src, mut s, '(')?
+                while !c_is(s.tok, ')') {
+                    let c = c_const(env, src, mut s)?
+                    c_expect(src, mut s, ',')?
+                    let target = c_const(env, src, mut s)?
+                    let _ = c_accept(src, mut s, ',')?
+                    let node = push_node(mut f.nodes, CNode.Cmp { op: OP_EQ, k: c.to_u32() })
+                    f.stmt_cond.push(node)
+                    f.stmt_act.push(c_u16(target, t.start)?)
+                }
+                c_next(src, mut s)?
+                c_expect(src, mut s, ';')?
+            } else if tok_is(src, t, b"if") {
+                c_next(src, mut s)?
+                c_expect(src, mut s, '(')?
+                let node = c_cond_or(env, src, mut s, mut f.nodes)?
+                c_expect(src, mut s, ')')?
+                let act = x_lex_jump(env, src, mut s)?
+                f.stmt_cond.push(node)
+                f.stmt_act.push(act)
+            } else {
+                let act = x_lex_jump(env, src, mut s)?
+                let node = push_node(mut f.nodes, CNode.True)
+                f.stmt_cond.push(node)
+                f.stmt_act.push(act)
+            }
+        }
+        f.stmt_len[st] = f.stmt_cond.len().to_u32() - f.stmt_start[st]
+    }
+    // `default: return false; } }` closes the switch and the function.
+    let closes: u64 = 0
+    while closes < 2 {
+        if s.tok.kind == CT_EOF {
+            fail BadParserC { msg: "unterminated lexer function", at: s.tok.start }
+        }
+        if c_is(s.tok, '}') {
+            closes += 1
+        }
+        c_next(src, mut s)?
+    }
+}
+
+priv fn set_has(env: CEnv, set: u32, cp: u32) -> bool {
+    let base = env.set_start[set.to_u64()].to_u64()
+    let lo: u64 = 0
+    let hi = env.set_len[set.to_u64()].to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cp < env.set_lo[base + mid] {
+            hi = mid
+        } else if cp > env.set_hi[base + mid] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+priv fn c_eval(f: LexFn, env: CEnv, node: u32, cp: u32, eof: bool) -> bool {
+    match f.nodes[node.to_u64()] {
+        .True => true,
+        .Eof => eof,
+        .Cmp { op, k } => {
+            if op == OP_EQ {
+                cp == k
+            } else if op == OP_NE {
+                cp != k
+            } else if op == OP_LT {
+                cp < k
+            } else if op == OP_LE {
+                cp <= k
+            } else if op == OP_GT {
+                cp > k
+            } else {
+                cp >= k
+            }
+        },
+        .InSet { set } => set_has(env, set, cp),
+        .Not { a } => !c_eval(f, env, a, cp, eof),
+        .And { a, b } => c_eval(f, env, a, cp, eof) && c_eval(f, env, b, cp, eof),
+        .Or { a, b } => c_eval(f, env, a, cp, eof) || c_eval(f, env, b, cp, eof),
+    }
+}
+
+/// What the generated C does in state `st` on `cp`: its first statement whose condition holds.
+/// At the end of input the C sees `eof` set and a lookahead of 0.
+priv fn lex_step(f: LexFn, env: CEnv, st: u64, cp: u32, eof: bool) -> u16 {
+    let a = f.stmt_start[st].to_u64()
+    let n = f.stmt_len[st].to_u64()
+    for i in a..a + n {
+        if c_eval(f, env, f.stmt_cond[i], cp, eof) {
+            return f.stmt_act[i]
+        }
+    }
+    LEX_NO_TRANS
+}
+
+/// Every code point at which a condition under `node` may change its answer.
+priv fn collect_points(f: LexFn, env: CEnv, node: u32, mut pts: Vec<u32>) {
+    match f.nodes[node.to_u64()] {
+        .True => { () },
+        .Eof => { () },
+        .Cmp { k, .. } => {
+            if k < CP_END {
+                pts.push(k)
+                pts.push(k + 1)
+            }
+        },
+        .InSet { set } => {
+            let base = env.set_start[set.to_u64()].to_u64()
+            let len = env.set_len[set.to_u64()].to_u64()
+            for i in base..base + len {
+                pts.push(env.set_lo[i])
+                if env.set_hi[i] < CP_END {
+                    pts.push(env.set_hi[i] + 1)
+                }
+            }
+        },
+        .Not { a } => collect_points(f, env, a, mut pts),
+        .And { a, b } => {
+            collect_points(f, env, a, mut pts)
+            collect_points(f, env, b, mut pts)
+        },
+        .Or { a, b } => {
+            collect_points(f, env, a, mut pts)
+            collect_points(f, env, b, mut pts)
+        },
+    }
+}
+
+/// Appends `enc` (`n` records) to `pool` unless an identical run of records is already there;
+/// the first record's index either way.
+priv fn intern_records(mut seen: Map<Vec<u8>, u64>, enc: [u8], mut pool: std.bytes.Bytes, mut count: u32, n: u32) -> u32 {
+    if n == 0 {
+        return 0
+    }
+    if seen.index_of_slice_opt(enc) is .Some(ix) {
+        return seen.values_view()[ix].to_u32()
+    }
+    let start = count
+    pool.push_bytes(enc)
+    count += n
+    seen.insert(enc.to_vec(), start.to_u64())
+    start
+}
+
+priv fn encode_dfa(f: LexFn, env: CEnv) -> DfaBytes {
+    let sc = f.accept.len()
+    let states = std.bytes.Bytes.with_capacity(sc * 24)
+    let runs = std.bytes.Bytes.new()
+    let ranges = std.bytes.Bytes.new()
+    let run_count: u32 = 0
+    let range_count: u32 = 0
+    let run_seen = Map.new<Vec<u8>, u64>()
+    let range_seen = Map.new<Vec<u8>, u64>()
+    let scratch = std.bytes.Bytes.new()
+    let pts: Vec<u32> = []
+    for st in 0..sc {
+        scratch.clear()
+        let nruns: u32 = 0
+        let b: u32 = 0
+        while b < 128 {
+            let act = lex_step(f, env, st, b, false)
+            let e = b
+            while e + 1 < 128 && lex_step(f, env, st, e + 1, false) == act {
+                e += 1
+            }
+            if act != LEX_NO_TRANS {
+                scratch.push_byte(b.to_u8())
+                scratch.push_byte(e.to_u8())
+                scratch.push_u16_le(act)
+                nruns += 1
+            }
+            b = e + 1
+        }
+        let ascii_start = intern_records(mut run_seen, scratch.view_of(), mut runs, mut run_count, nruns)
+
+        pts.clear()
+        let a = f.stmt_start[st].to_u64()
+        let n = f.stmt_len[st].to_u64()
+        for i in a..a + n {
+            collect_points(f, env, f.stmt_cond[i], mut pts)
+        }
+        pts.sort()
+        scratch.clear()
+        let nranges: u32 = 0
+        let whole: u16 = LEX_NO_TRANS
+        let cur_lo: u32 = 128
+        let cur_act = lex_step(f, env, st, 128, false)
+        let lo: u32 = 128
+        let pi: u64 = 0
+        while lo < CP_END {
+            while pi < pts.len() && pts[pi] <= lo {
+                pi += 1
+            }
+            let nxt = if pi < pts.len() && pts[pi] < CP_END { pts[pi] } else { CP_END }
+            let act = if nxt < CP_END { lex_step(f, env, st, nxt, false) } else { LEX_NO_TRANS }
+            if nxt == CP_END || act != cur_act {
+                if cur_act != LEX_NO_TRANS {
+                    if cur_lo == 128 && nxt == CP_END {
+                        whole = cur_act
+                    } else {
+                        scratch.push_u32_le(cur_lo)
+                        scratch.push_u32_le(nxt - 1)
+                        scratch.push_u16_le(cur_act)
+                        scratch.push_u16_le(0)
+                        nranges += 1
+                    }
+                }
+                cur_lo = nxt
+                cur_act = act
+            }
+            lo = nxt
+        }
+        let range_start = intern_records(mut range_seen, scratch.view_of(), mut ranges, mut range_count, nranges)
+        let non_ascii: u16 = if nranges > 0 { LEX_USE_RANGES } else { whole }
+
+        states.push_u16_le(f.accept[st])
+        states.push_u16_le(lex_step(f, env, st, 0, true))
+        states.push_u16_le(non_ascii)
+        states.push_u16_le(0)
+        states.push_u32_le(range_start)
+        states.push_u32_le(nranges)
+        states.push_u32_le(ascii_start)
+        states.push_u32_le(nruns)
+    }
+    DfaBytes {
+        states: move states,
+        runs: move runs,
+        ranges: move ranges,
+        state_count: sc.to_u32(),
+        run_count: run_count,
+        range_count: range_count,
+    }
+}
+
+/// Whether `word` is one of the `tree_sitter_<name>_external_scanner_<op>` functions.
+priv fn names_scanner_fn(word: [u8]) -> bool {
+    let mark = b"_external_scanner_"
+    if word.len() < mark.len() {
+        return false
+    }
+    for i in 0..word.len() - mark.len() + 1 {
+        if word[i..i + mark.len()].eq(mark) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_name(mut out: std.bytes.Bytes, name: [u8], at: u64) fails { BadParserC } {
+    out.push_u16_le(c_u16(name.len(), at)?)
+    out.push_bytes(name)
+}
+
+priv fn entry_of(x: Extract, off: u16) -> u16 fails { BadParserC } {
+    let o = off.to_u64()
+    if o >= x.off_to_entry.len() || x.off_to_entry[o] == std.u32.MAX {
+        fail BadParserC { msg: "ACTIONS(n) names no parse action entry", at: o }
+    }
+    c_u16(x.off_to_entry[o].to_u64(), o)?
+}
+
+/// Turns every terminal cell from an offset into `ts_parse_actions` into the entry's ordinal.
+priv fn remap_actions(mut x: Extract, symbol_count: u64, token_count: u64, large_states: u64) fails { BadParserC } {
+    for st in 0..large_states {
+        let row = st * symbol_count
+        for sym in 0..token_count {
+            let v = x.large[row + sym]
+            if v != 0 {
+                x.large[row + sym] = entry_of(x, v)?
+            }
+        }
+    }
+    // The small table is its rows end to end: a group count, then per group a value, a symbol
+    // count and the symbols. A group's symbols are all terminals or all non-terminals.
+    let n = x.small.len()
+    let idx: u64 = 0
+    while idx < n {
+        let groups = x.small[idx].to_u64()
+        idx += 1
+        for _ in 0..groups {
+            if idx + 1 >= n {
+                fail BadParserC { msg: "small parse table ends inside a row", at: idx }
+            }
+            let nsyms = x.small[idx + 1].to_u64()
+            if nsyms == 0 || idx + 2 + nsyms > n {
+                fail BadParserC { msg: "small parse table group out of bounds", at: idx }
+            }
+            if x.small[idx + 2].to_u64() < token_count {
+                x.small[idx] = entry_of(x, x.small[idx])?
+            }
+            idx += 2 + nsyms
+        }
+    }
+}
+
+priv fn push_rle(mut out: std.bytes.Bytes, cells: [u16]) -> u32 {
+    let words: u32 = 0
+    let i: u64 = 0
+    let n = cells.len()
+    while i < n {
+        if cells[i] == 0 {
+            let run: u64 = 0
+            while i < n && cells[i] == 0 && run < 65535 {
+                run += 1
+                i += 1
+            }
+            out.push_u16_le(0)
+            out.push_u16_le(run.to_u16())
+            words += 2
+        } else {
+            out.push_u16_le(cells[i])
+            words += 1
+            i += 1
+        }
+    }
+    words
+}
+
+/// The `.bstb` v2 bytes of the grammar whose generated `src/parser.c` is `src`.
+///
+/// Reads ABI 14 and 15 files as tree-sitter 0.22 and later write them: `ADVANCE_MAP`,
+/// `set_contains` character sets and four-argument `REDUCE`. The public symbol map, the
+/// non-terminal alias map and supertypes have no place in a `.bstb` table and are left out.
+pub fn bstb_from_parser_c(src: [u8]) -> std.bytes.Bytes fails { BadParserC } {
+    let env = CEnv { idents: Map.new(), sets: Map.new(), set_start: [], set_len: [], set_lo: [], set_hi: [] }
+    env.idents.insert(b"true".to_vec(), 1)
+    env.idents.insert(b"false".to_vec(), 0)
+    env.idents.insert(b"ts_builtin_sym_end".to_vec(), 0)
+    env.idents.insert(b"NULL".to_vec(), 0)
+    let x = Extract {
+        name: [],
+        sym_names: [],
+        sym_meta: [],
+        field_names: [],
+        fm_slices: [],
+        fm_entries: std.bytes.Bytes.new(),
+        fm_count: 0,
+        alias_seq: [],
+        primary: [],
+        has_primary: false,
+        main_lex: new_lex_fn(),
+        kw_lex: new_lex_fn(),
+        lex_modes: [],
+        rw_sets: 0,
+        rw: [],
+        large: [],
+        small: [],
+        small_map: [],
+        off_to_entry: [],
+        entries: std.bytes.Bytes.new(),
+        entry_count: 0,
+        actions: std.bytes.Bytes.new(),
+        action_count: 0,
+        ext_map: [],
+        ext_states: [],
+        ext_state_count: 0,
+        kw_token: 0,
+    }
+    let fn_name: Vec<u8> = []
+    let s = CScan { pos: 0, tok: CTok { kind: CT_EOF, start: 0, end: 0, num: 0 } }
+    c_next(src, mut s)?
+    loop {
+        let t = s.tok
+        if t.kind == CT_EOF {
+            break
+        }
+        if c_is(t, '#') {
+            x_directive(mut env, src, mut s)?
+            continue
+        }
+        if c_is(t, '.') {
+            c_next(src, mut s)?
+            let f = s.tok
+            if tok_is(src, f, b"name") {
+                c_next(src, mut s)?
+                if c_accept(src, mut s, '=')? && s.tok.kind == CT_STR {
+                    x.name = c_unescape(src, s.tok)?
+                }
+            } else if tok_is(src, f, b"keyword_capture_token") {
+                c_next(src, mut s)?
+                if c_accept(src, mut s, '=')? {
+                    x.kw_token = c_const(env, src, mut s)?
+                }
+            }
+            continue
+        }
+        if t.kind != CT_IDENT {
+            c_next(src, mut s)?
+            continue
+        }
+        let symbol_count = env_count(env, b"SYMBOL_COUNT")
+        let state_count = env_count(env, b"STATE_COUNT")
+        let productions = env_count(env, b"PRODUCTION_ID_COUNT")
+        if tok_is(src, t, b"enum") {
+            x_enum(mut env, src, mut s)?
+        } else if tok_is(src, t, b"TSCharacterRange") {
+            x_charset(mut env, src, mut s)?
+        } else if tok_is(src, t, b"ts_symbol_names") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_names(env, src, mut s, mut x.sym_names)?
+            }
+        } else if tok_is(src, t, b"ts_symbol_metadata") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_metadata(env, src, mut s, mut x.sym_meta)?
+            }
+        } else if tok_is(src, t, b"ts_field_names") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_names(env, src, mut s, mut x.field_names)?
+            }
+        } else if tok_is(src, t, b"ts_field_map_slices") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x.fm_slices = Vec.filled<u16>(c_cells(productions * 2, 0)?, 0)
+                x_field_slices(env, src, mut s, mut x.fm_slices)?
+            }
+        } else if tok_is(src, t, b"ts_field_map_entries") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_field_entries(env, src, mut s, mut x)?
+            }
+        } else if tok_is(src, t, b"ts_alias_sequences") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                let width = env_count(env, b"MAX_ALIAS_SEQUENCE_LENGTH")
+                x.alias_seq = Vec.filled<u16>(c_cells(productions * width, 0)?, 0)
+                x_grid(env, src, mut s, width, mut x.alias_seq)?
+            }
+        } else if tok_is(src, t, b"ts_primary_state_ids") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                let ids = Vec.filled<u32>(c_cells(state_count, 0)?, 0)
+                x_indexed(env, src, mut s, mut ids)?
+                x.primary = [c_u16(v.to_u64(), t.start)? for v in ids]
+                x.has_primary = true
+            }
+        } else if tok_is(src, t, b"ts_lex_modes") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x.lex_modes = Vec.filled<u16>(c_cells(state_count * 3, 0)?, 0)
+                x_lex_modes(env, src, mut s, mut x.lex_modes)?
+            }
+        } else if tok_is(src, t, b"ts_reserved_words") {
+            if c_array_open(env, src, mut s)? is .Some(sets) {
+                let width = env_count(env, b"MAX_RESERVED_WORD_SET_SIZE")
+                x.rw_sets = sets
+                x.rw = Vec.filled<u16>(c_cells(sets * width, 0)?, 0)
+                x_grid(env, src, mut s, width, mut x.rw)?
+            }
+        } else if tok_is(src, t, b"ts_parse_table") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x.large = Vec.filled<u16>(c_cells(env_count(env, b"LARGE_STATE_COUNT") * symbol_count, 0)?, 0)
+                x_grid(env, src, mut s, symbol_count, mut x.large)?
+            }
+        } else if tok_is(src, t, b"ts_small_parse_table") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_small_table(env, src, mut s, mut x.small)?
+            }
+        } else if tok_is(src, t, b"ts_small_parse_table_map") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                let large = env_count(env, b"LARGE_STATE_COUNT")
+                if large > state_count {
+                    fail BadParserC { msg: "LARGE_STATE_COUNT past STATE_COUNT", at: t.start }
+                }
+                x.small_map = Vec.filled<u32>(c_cells(state_count - large, 0)?, 0)
+                x_indexed(env, src, mut s, mut x.small_map)?
+            }
+        } else if tok_is(src, t, b"ts_parse_actions") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                x_actions(env, src, mut s, mut x)?
+            }
+        } else if tok_is(src, t, b"ts_external_scanner_symbol_map") {
+            if c_array_open(env, src, mut s)? is .Some(_) {
+                let map = Vec.filled<u32>(c_cells(env_count(env, b"EXTERNAL_TOKEN_COUNT"), 0)?, 0)
+                x_indexed(env, src, mut s, mut map)?
+                x.ext_map = [c_u16(v.to_u64(), t.start)? for v in map]
+            }
+        } else if tok_is(src, t, b"ts_external_scanner_states") {
+            if c_array_open(env, src, mut s)? is .Some(count) {
+                let width = env_count(env, b"EXTERNAL_TOKEN_COUNT")
+                let grid = Vec.filled<u16>(c_cells(count * width, 0)?, 0)
+                x_grid(env, src, mut s, width, mut grid)?
+                x.ext_state_count = count
+                x.ext_states = [if v != 0 { 1u8 } else { 0u8 } for v in grid]
+            }
+        } else if tok_is(src, t, b"ts_lex") || tok_is(src, t, b"ts_lex_keywords") {
+            let keywords = tok_is(src, t, b"ts_lex_keywords")
+            c_next(src, mut s)?
+            if c_is(s.tok, '(') {
+                if keywords {
+                    x_lex_fn(env, src, mut s, mut x.kw_lex)?
+                } else {
+                    x_lex_fn(env, src, mut s, mut x.main_lex)?
+                }
+            }
+        } else {
+            c_next(src, mut s)?
+            // An ABI 14 file has no `.name`; its language function `tree_sitter_<name>(void) {` does.
+            let word = src[t.start..t.end]
+            if word.len() > 12 && word[0..12].eq(b"tree_sitter_") && c_is(s.tok, '(') && !names_scanner_fn(word) {
+                fn_name = word[12..].to_vec()
+            }
+        }
+    }
+    if x.name.len() == 0 {
+        x.name = move fn_name
+    }
+
+    let abi = env_count(env, b"LANGUAGE_VERSION")
+    let symbol_count = env_count(env, b"SYMBOL_COUNT")
+    let alias_count = env_count(env, b"ALIAS_COUNT")
+    let token_count = env_count(env, b"TOKEN_COUNT")
+    let ext_tokens = env_count(env, b"EXTERNAL_TOKEN_COUNT")
+    let state_count = env_count(env, b"STATE_COUNT")
+    let large_states = env_count(env, b"LARGE_STATE_COUNT")
+    let field_count = env_count(env, b"FIELD_COUNT")
+    let productions = env_count(env, b"PRODUCTION_ID_COUNT")
+    let alias_width = env_count(env, b"MAX_ALIAS_SEQUENCE_LENGTH")
+    let rw_width = env_count(env, b"MAX_RESERVED_WORD_SET_SIZE")
+    if symbol_count == 0 || state_count == 0 || x.entry_count == 0 || x.main_lex.accept.len() == 0 {
+        fail BadParserC { msg: "not a parser.c that tree-sitter generate wrote", at: 0 }
+    }
+    if large_states > state_count || x.large.len() != large_states * symbol_count {
+        fail BadParserC { msg: "ts_parse_table does not match LARGE_STATE_COUNT", at: 0 }
+    }
+    if x.small_map.len() != state_count - large_states {
+        fail BadParserC { msg: "ts_small_parse_table_map does not match STATE_COUNT", at: 0 }
+    }
+    let total_syms = c_cells(symbol_count + alias_count, 0)?
+    let field_names = c_cells(field_count + 1, 0)?
+    if x.sym_names.len() < total_syms {
+        x.sym_names.reserve(total_syms - x.sym_names.len())
+        while x.sym_names.len() < total_syms {
+            x.sym_names.push([])
+        }
+    }
+    if x.sym_meta.len() < total_syms {
+        x.sym_meta.reserve(total_syms - x.sym_meta.len())
+        while x.sym_meta.len() < total_syms {
+            x.sym_meta.push(0)
+        }
+    }
+    if x.field_names.len() < field_names {
+        x.field_names.reserve(field_names - x.field_names.len())
+        while x.field_names.len() < field_names {
+            x.field_names.push([])
+        }
+    }
+    if x.fm_slices.len() == 0 {
+        x.fm_slices = Vec.filled<u16>(c_cells(productions * 2, 0)?, 0)
+    }
+    if x.alias_seq.len() == 0 {
+        x.alias_seq = Vec.filled<u16>(c_cells(productions * alias_width, 0)?, 0)
+    }
+    if x.lex_modes.len() == 0 {
+        x.lex_modes = Vec.filled<u16>(c_cells(state_count * 3, 0)?, 0)
+    }
+    remap_actions(mut x, symbol_count, token_count, large_states)?
+
+    let main_dfa = encode_dfa(x.main_lex, env)
+    let kw_dfa = encode_dfa(x.kw_lex, env)
+    let kw_token = if kw_dfa.state_count > 0 { x.kw_token } else { 0 }
+    let large_rle = std.bytes.Bytes.new()
+    let large_words = push_rle(mut large_rle, x.large.view_of())
+    let rw_sets = if rw_width > 0 { x.rw_sets } else { 0 }
+
+    let out = std.bytes.Bytes.with_capacity(BSTB_HEADER_BYTES + large_rle.len() + x.small.len() * 2 + x.actions.len() + 65536)
+    out.push_str("BSTB")
+    out.push_u32_le(BSTB_VERSION)
+    let header: Vec<u64> = [
+        abi, symbol_count, alias_count, token_count, ext_tokens, x.ext_state_count, state_count, large_states,
+        field_count, productions, alias_width, main_dfa.state_count.to_u64(), main_dfa.run_count.to_u64(),
+        main_dfa.range_count.to_u64(), kw_dfa.state_count.to_u64(), kw_dfa.run_count.to_u64(),
+        kw_dfa.range_count.to_u64(), kw_token, rw_sets, rw_width, x.entry_count.to_u64(),
+        x.action_count.to_u64(), x.fm_count.to_u64(), x.small.len(), large_words.to_u64(),
+        if x.has_primary { FLAG_HAS_PRIMARY_STATES.to_u64() } else { 0 },
+    ]
+    for v in header {
+        if v > MAX_U32 {
+            fail BadParserC { msg: "table dimension does not fit 32 bits", at: 0 }
+        }
+        out.push_u32_le(v.to_u32())
+    }
+    push_name(mut out, x.name.view_of(), 0)?
+    out.push_bytes(large_rle.view_of())
+    for v in x.small_map {
+        out.push_u32_le(v)
+    }
+    for v in x.small {
+        out.push_u16_le(v)
+    }
+    out.push_bytes(x.sym_meta.view_of()[0..total_syms])
+    for i in 0..total_syms {
+        push_name(mut out, x.sym_names[i].view_of(), i)?
+    }
+    for i in 0..field_count + 1 {
+        push_name(mut out, x.field_names[i].view_of(), i)?
+    }
+    for v in x.fm_slices {
+        out.push_u16_le(v)
+    }
+    out.push_bytes(x.fm_entries.view_of())
+    for v in x.alias_seq {
+        out.push_u16_le(v)
+    }
+    for v in x.lex_modes {
+        out.push_u16_le(v)
+    }
+    out.push_bytes(x.entries.view_of())
+    out.push_bytes(x.actions.view_of())
+    out.push_bytes(main_dfa.states.view_of())
+    out.push_bytes(main_dfa.runs.view_of())
+    out.push_bytes(main_dfa.ranges.view_of())
+    out.push_bytes(kw_dfa.states.view_of())
+    out.push_bytes(kw_dfa.runs.view_of())
+    out.push_bytes(kw_dfa.ranges.view_of())
+    if ext_tokens > 0 {
+        if x.ext_map.len() != ext_tokens || x.ext_states.len() != x.ext_state_count * ext_tokens {
+            fail BadParserC { msg: "external scanner tables do not match EXTERNAL_TOKEN_COUNT", at: 0 }
+        }
+        for v in x.ext_map {
+            out.push_u16_le(v)
+        }
+        out.push_bytes(x.ext_states.view_of())
+    }
+    if rw_sets * rw_width > 0 {
+        for v in x.rw {
+            out.push_u16_le(v)
+        }
+    }
+    if x.has_primary {
+        for v in x.primary {
+            out.push_u16_le(v)
+        }
+    }
+    out
+}

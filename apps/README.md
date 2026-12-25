@@ -31,3 +31,4 @@ Build any app from the repository root with `blood build <entry> -o <name>` (see
 | [`bterm`](bterm/) | Standalone interactive terminal application built on `pkg/ui/terminal` |
 | [`btoml`](btoml/) | Comment-preserving TOML 1.1/1.0 query, edit, and formatter |
 | [`bwc`](bwc/) | Streaming `wc` (lines, words, bytes, UTF-8 chars, max line length) |
+| [`ts-corpus`](ts-corpus/) | Runs a Tree-sitter grammar's `test/corpus` through `pkg/tree_sitter`, from its `parser.c` and a Blood scanner |

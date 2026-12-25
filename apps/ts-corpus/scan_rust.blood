@@ -1,0 +1,268 @@
+/// The external scanner of `tree-sitter-rust`, after its `src/scanner.c`. Its state is one byte:
+/// how many `#` opened the raw string it is inside.
+namespace ts_corpus
+
+priv const RS_STRING_CONTENT: u64 = 0
+priv const RS_STRING_CLOSE: u64 = 1
+priv const RS_RAW_START: u64 = 2
+priv const RS_RAW_CONTENT: u64 = 3
+priv const RS_RAW_END: u64 = 4
+priv const RS_FLOAT: u64 = 5
+priv const RS_BLOCK_OUTER_DOC: u64 = 6
+priv const RS_BLOCK_INNER_DOC: u64 = 7
+priv const RS_BLOCK_CONTENT: u64 = 8
+priv const RS_LINE_DOC_CONTENT: u64 = 9
+priv const RS_ERROR_SENTINEL: u64 = 10
+
+priv const RS_LEFT_SLASH: u8 = 0
+priv const RS_LEFT_STAR: u8 = 1
+priv const RS_CONTINUING: u8 = 2
+
+@inline
+priv fn rs_num_char(c: u32) -> bool {
+    c == '_' || tree_sitter.is_c_wdigit(c)
+}
+
+priv fn rs_string(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    let has_content = false
+    loop {
+        if la(lex) == '"' || la(lex) == '\\' {
+            break
+        }
+        if eof(lex) {
+            return false
+        }
+        has_content = true
+        adv(mut lex, src)
+    }
+    let _ = found(mut lex, RS_STRING_CONTENT)
+    mark(mut lex)
+    has_content
+}
+
+priv fn rs_raw_start(mut state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    if la(lex) == 'b' || la(lex) == 'c' {
+        adv(mut lex, src)
+    }
+    if la(lex) != 'r' {
+        return false
+    }
+    adv(mut lex, src)
+    let hashes: u8 = 0
+    while la(lex) == '#' {
+        adv(mut lex, src)
+        hashes = hashes.wrapping_add(1)
+    }
+    if la(lex) != '"' {
+        return false
+    }
+    adv(mut lex, src)
+    state[0] = hashes
+    found(mut lex, RS_RAW_START)
+}
+
+priv fn rs_raw_content(opening: u32, mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    loop {
+        if eof(lex) {
+            return false
+        }
+        if la(lex) == '"' {
+            mark(mut lex)
+            adv(mut lex, src)
+            let hashes: u32 = 0
+            while la(lex) == '#' && hashes < opening {
+                adv(mut lex, src)
+                hashes += 1
+            }
+            if hashes == opening {
+                return found(mut lex, RS_RAW_CONTENT)
+            }
+        } else {
+            adv(mut lex, src)
+        }
+    }
+}
+
+priv fn rs_raw_end(opening: u32, mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    adv(mut lex, src)
+    for _ in 0..opening {
+        adv(mut lex, src)
+    }
+    found(mut lex, RS_RAW_END)
+}
+
+priv fn rs_float(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    let _ = found(mut lex, RS_FLOAT)
+    adv(mut lex, src)
+    while rs_num_char(la(lex)) {
+        adv(mut lex, src)
+    }
+    let has_fraction = false
+    let has_exponent = false
+    if la(lex) == '.' {
+        has_fraction = true
+        adv(mut lex, src)
+        // `1.max(2)` is an integer and a method call, and `1..2` a range.
+        if tree_sitter.is_c_walpha(la(lex)) || la(lex) == '.' {
+            return false
+        }
+        while rs_num_char(la(lex)) {
+            adv(mut lex, src)
+        }
+    }
+    mark(mut lex)
+    if la(lex) == 'e' || la(lex) == 'E' {
+        has_exponent = true
+        adv(mut lex, src)
+        if la(lex) == '+' || la(lex) == '-' {
+            adv(mut lex, src)
+        }
+        if !rs_num_char(la(lex)) {
+            return true
+        }
+        adv(mut lex, src)
+        while rs_num_char(la(lex)) {
+            adv(mut lex, src)
+        }
+        mark(mut lex)
+    }
+    if !has_exponent && !has_fraction {
+        return false
+    }
+    if la(lex) != 'u' && la(lex) != 'i' && la(lex) != 'f' {
+        return true
+    }
+    adv(mut lex, src)
+    if !tree_sitter.is_c_wdigit(la(lex)) {
+        return true
+    }
+    while tree_sitter.is_c_wdigit(la(lex)) {
+        adv(mut lex, src)
+    }
+    mark(mut lex)
+    true
+}
+
+priv fn rs_line_doc(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    let _ = found(mut lex, RS_LINE_DOC_CONTENT)
+    loop {
+        if eof(lex) {
+            return true
+        }
+        if la(lex) == '\n' {
+            // The newline belongs to the doc content.
+            adv(mut lex, src)
+            return true
+        }
+        adv(mut lex, src)
+    }
+}
+
+priv fn rs_block_comment(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    // The C scanner keeps the character as a `char`, so only its low byte.
+    let first = la(lex) & 255
+    if valid[RS_BLOCK_INNER_DOC] != 0 && first == '!' {
+        adv(mut lex, src)
+        return found(mut lex, RS_BLOCK_INNER_DOC)
+    }
+    if valid[RS_BLOCK_OUTER_DOC] != 0 && first == '*' {
+        adv(mut lex, src)
+        mark(mut lex)
+        // `/**/` is an empty comment, and three or more `*` are no doc marker.
+        if la(lex) == '/' {
+            return false
+        }
+        if la(lex) != '*' {
+            return found(mut lex, RS_BLOCK_OUTER_DOC)
+        }
+    } else {
+        adv(mut lex, src)
+    }
+    if valid[RS_BLOCK_CONTENT] == 0 {
+        return false
+    }
+    let st: u8 = RS_CONTINUING
+    let depth: u32 = 1
+    if first == '*' {
+        st = RS_LEFT_STAR
+        // An empty doc block comment such as `/*!*/` has no content.
+        if la(lex) == '/' {
+            return false
+        }
+    } else if first == '/' {
+        st = RS_LEFT_SLASH
+    }
+    // An unterminated comment still counts, so the code before it keeps its tree.
+    while !eof(lex) && depth != 0 {
+        first = la(lex) & 255
+        if st == RS_LEFT_SLASH {
+            if first == '*' {
+                depth += 1
+            }
+            st = RS_CONTINUING
+        } else if st == RS_LEFT_STAR {
+            if first == '*' {
+                mark(mut lex)
+                st = RS_LEFT_STAR
+            } else {
+                if first == '/' {
+                    depth -= 1
+                }
+                st = RS_CONTINUING
+            }
+        } else {
+            mark(mut lex)
+            if first == '/' {
+                st = RS_LEFT_SLASH
+            } else if first == '*' {
+                st = RS_LEFT_STAR
+            }
+        }
+        adv(mut lex, src)
+        if first == '/' && depth != 0 {
+            mark(mut lex)
+        }
+    }
+    found(mut lex, RS_BLOCK_CONTENT)
+}
+
+priv fn rust_scan(mut state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    // During error recovery every token is valid, the sentinel too; nothing here helps then.
+    if valid.len() <= RS_ERROR_SENTINEL || valid[RS_ERROR_SENTINEL] != 0 {
+        return false
+    }
+    let opening: u8 = if state.len() == 1 { state[0] } else { 0 }
+    state.clear()
+    state.push(opening)
+    if valid[RS_BLOCK_CONTENT] != 0 || valid[RS_BLOCK_INNER_DOC] != 0 || valid[RS_BLOCK_OUTER_DOC] != 0 {
+        return rs_block_comment(mut lex, src, valid)
+    }
+    // With no content before a `"` or `\`, fall through so the closing quote can match.
+    if valid[RS_STRING_CONTENT] != 0 && valid[RS_FLOAT] == 0 && rs_string(mut lex, src) {
+        return true
+    }
+    if valid[RS_STRING_CLOSE] != 0 && la(lex) == '"' {
+        adv(mut lex, src)
+        mark(mut lex)
+        return found(mut lex, RS_STRING_CLOSE)
+    }
+    if valid[RS_LINE_DOC_CONTENT] != 0 {
+        return rs_line_doc(mut lex, src)
+    }
+    while tree_sitter.is_c_wspace(la(lex)) {
+        skip(mut lex, src)
+    }
+    if valid[RS_RAW_START] != 0 && (la(lex) == 'r' || la(lex) == 'b' || la(lex) == 'c') {
+        return rs_raw_start(mut state, mut lex, src)
+    }
+    if valid[RS_RAW_CONTENT] != 0 {
+        return rs_raw_content(opening.to_u32(), mut lex, src)
+    }
+    if valid[RS_RAW_END] != 0 && la(lex) == '"' {
+        return rs_raw_end(opening.to_u32(), mut lex, src)
+    }
+    if valid[RS_FLOAT] != 0 && tree_sitter.is_c_wdigit(la(lex)) {
+        return rs_float(mut lex, src)
+    }
+    false
+}
