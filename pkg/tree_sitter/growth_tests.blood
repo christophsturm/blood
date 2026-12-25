@@ -1,0 +1,32 @@
+/// Growth tests: how the work of a parse grows with its input, counted in steps with
+/// `std.perf.count_steps` so the answer is the same on every run and every machine.
+namespace tree_sitter
+
+priv fn tiny_source(items: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(items * 28)
+    for _ in 0..items {
+        out.push_str("let x = <==a>=b==>\ny 12 <>\n")
+    }
+    out
+}
+
+/// The steps one fresh parse of `items` repetitions takes, table loading left out.
+priv fn tiny_parse_steps(lang: Language, items: u64) -> u64 {
+    let src = tiny_source(items)
+    let p = parser_new()
+    parser_set_custom_scanner(mut p, tiny_scan)
+    std.perf.count_steps() {
+        let tree = parse_fresh(mut p, lang, src.view_of())
+        let _ = tree.root.black_box()
+    }
+}
+
+test "a fresh parse with a caller's scanner takes steps in proportion to its input" {
+    let lang = tiny_language()?
+    let small = tiny_parse_steps(lang, 64)
+    let again = tiny_parse_steps(lang, 64)
+    let large = tiny_parse_steps(lang, 256)
+    assert small > 64 && small == again
+    // Four times the input: linear work stays under 4.5 times the steps.
+    assert large > small * 3 && large * 1000 <= small * 4500
+}
