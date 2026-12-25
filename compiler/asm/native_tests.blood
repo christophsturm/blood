@@ -283,7 +283,7 @@ test "native code: PerfCounter.Steps lowers in non-dev images while dev-only cou
     }
     let mac = native_image(steps_m, [0], syms, .Aarch64MacOs, .None)?
     assert mac.relocs.len() == 0 && mac.text.len() > 0
-    for counter in [PerfCounter.NowNs, .HeapAllocs, .HeapBytes, .BufferCopies] {
+    for counter in [PerfCounter.NowNs, .HeapAllocs, .HeapBytes, .BufferCopies, .StepsSpent] {
         let m = xt_base()
         let f = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_inst(.PerfCounter { dst: 0, counter })], 0)])
         m.functions.push(BirFunctionEntry { def: 0, function: f })
@@ -296,6 +296,26 @@ test "native code: PerfCounter.Steps lowers in non-dev images while dev-only cou
                 other => fail other,
             }
             assert declined
+        }
+    }
+}
+
+test "native code: PerfCounter.StepsSpent reads the step countdown in dev images, with or without a budget" {
+    for steps in [StepCount.Off, .Shared] {
+        let m = xt_base()
+        let f = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_inst(.PerfCounter { dst: 0, counter: .StepsSpent })], 0)])
+        f.counted = .Some(xt_counts(f))
+        m.functions.push(BirFunctionEntry { def: 0, function: f })
+        let sites = NativeProgram { owner: "spent", steps }
+        // A counted body also asks for the address once, to charge its own instructions.
+        let want = if steps is .Off { 1u64 } else { 2u64 }
+        let arm = lower_dev_arm64(m, 0, [], sites.clone())?
+        let x = lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+        for image in [move arm, move x] {
+            let prefix = if image.target is .Aarch64 { "_" } else { "" }
+            let hits = 0u64
+            for r in image.relocs { if r.symbol == "${prefix}blood_dev_steps_left_address" { hits += 1 } }
+            assert hits == want
         }
     }
 }

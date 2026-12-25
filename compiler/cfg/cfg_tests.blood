@@ -17,7 +17,7 @@ test "Cfg.validate rejects missing and extra call conventions" {
 
 test "IntrinsicId bind.Pack matches blood.intrinsics.ROWS historical wire bytes 1:1 and rejects invalid inputs without runtime allocation" {
     let n = blood.intrinsics.ROWS.len
-    assert n == 193
+    assert n == 194
     assert blood.intrinsics.from_ordinal(n) is .None
 
     let all_wire: buf<u8> = std.buf.new<u8>()
@@ -44,7 +44,7 @@ test "IntrinsicId bind.Pack matches blood.intrinsics.ROWS historical wire bytes 
         assert got == want
     }
 
-    assert all_wire.len() == 258
+    assert all_wire.len() == 260
     let tb = std.bytes.Bytes.new()
     tb.push_str(transcript)
     let digest = std.hash.blake3_derive_key("b2.test.intrinsic-wire-order.v1", tb.view_of())

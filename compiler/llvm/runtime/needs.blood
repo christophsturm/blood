@@ -533,6 +533,7 @@ priv fn scan_unit_rt_needs(
                 BirOp.PerfCounter { counter: PerfCounter.HeapAllocs, .. } => lo = lo.with(RtLoBit.HeapAllocs)
                 BirOp.PerfCounter { counter: PerfCounter.HeapBytes, .. } => lo = lo.with(RtLoBit.HeapBytes)
                 BirOp.PerfCounter { counter: PerfCounter.BufferCopies, .. } => lo = lo.with(RtLoBit.BufferCopies)
+                BirOp.PerfCounter { counter: PerfCounter.StepsSpent, .. } => lo = lo.with(RtLoBit.StepsLeft)
                 // Remaining ops need no `RT_SIGS` declarations from this scan: they are pure or intrinsics,
                 // emit unit-local/self-declared `fe.traps.sites` or `C_RT_SIGS`/`std.rt` calls, rely on the
                 // preceding `types`/`op_places_need_bounds` scans, or reject with `BodyGap` in LLVM.

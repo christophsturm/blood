@@ -42,6 +42,7 @@ pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
 ## Budgets and overflow
 
 - `@budget(max_steps: .., max_heap_allocs: .., max_buffer_copies: ..)`: error in `const`, runtime trap (`step_budget_exceeded`, `heap_budget_exceeded`, `buffer_copy_budget_exceeded`) in `fn`. The trap lands on the allocation or copy that broke it. Budgets stop inlining; put them on a private test wrapper.
+- To check how work grows with input size, count steps, not time: `std.perf.count_steps() { work(n) }` gives the same number on every run and at every optimization level. Measure at `n` and at `4 * n`, then assert the ratio: about 4 for linear work, 16 for quadratic. It counts Blood code only, not C called through FFI.
 - `@overflow(wrap)` per function: `+`, `-`, `*`, unary `-` wrap, shifts mask counts; `MIN / -1` and `MIN % -1` still trap. `@overflow(trap)` is the default.
 
 ## Hints, SIMD, layout

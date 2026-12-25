@@ -2038,3 +2038,36 @@ test "InstCounter read_active_pmu_type skips empty cpus and keeps unreadable cpu
         assert select_inst_pmu_plan(read_active_pmu_type(core_type, empty_nl), atom_nl) == .Single(0)
     }
 }
+
+priv fn growth_sum(n: u64) -> u64 {
+    let acc: u64 = 0u64;
+    for i in 0u64..n { acc = acc.wrapping_add(i); }
+    acc
+}
+
+priv fn growth_pairs(n: u64) -> u64 {
+    let acc: u64 = 0u64;
+    for i in 0u64..n { for j in 0u64..n { acc = acc.wrapping_add(i ^ j); } }
+    acc
+}
+
+test "count_steps gives the same count on every run and tells linear work from quadratic" {
+    let small: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
+    let again: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
+    let large: u64 = std.perf.count_steps() { let _ = growth_sum(256u64).black_box(); };
+    assert small > 64u64 && small == again;
+    // Four times the input: linear work stays under 4.5 times the steps.
+    assert large > small * 3u64 && large * 1000u64 <= small * 4500u64;
+    let sq_small: u64 = std.perf.count_steps() { let _ = growth_pairs(16u64).black_box(); };
+    let sq_large: u64 = std.perf.count_steps() { let _ = growth_pairs(64u64).black_box(); };
+    assert sq_large > sq_small * 12u64;
+}
+
+test "steps_spent only grows, and a failing body still reports through count_steps" {
+    let a: u64 = std.perf.steps_spent();
+    let n: u64 = std.perf.count_steps() { let _ = growth_sum(32u64).black_box(); };
+    let b: u64 = std.perf.steps_spent();
+    assert n > 32u64 && b >= a;
+    let failed: bool = try { let _ = std.perf.count_steps() { fail NotFound {} }?; false } catch { NotFound { .. } => true };
+    assert failed;
+}
