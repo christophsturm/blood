@@ -1703,3 +1703,76 @@ test "Bencher runs inside a forked task and reports RSS" {
         assert (rep.peak_rss_bytes ?? 0u64) > 0u64;
     }
 }
+
+/// What `heap_live_bytes` answers, or a number no run holds where nothing tracks.
+priv fn live_bytes() -> u64 { std.perf.heap_live_bytes() ?? std.u64.MAX }
+
+/// The bytes a `Vec` of `n` numbers adds to what is held while it lives.
+priv fn live_of_vec(n: u64) -> u64 {
+    let before: u64 = live_bytes()
+    let v: Vec<u64> = Vec.with_capacity(n)
+    for i: u64 in 0..n { v.push(i) }
+    let during: u64 = live_bytes()
+    let _ = v.len().black_box()
+    during - before
+}
+
+priv enum LiveTree { Leaf, Node(Box<LiveTree>, Box<LiveTree>) }
+
+priv fn live_tree(depth: u64) -> LiveTree {
+    if depth == 0 { LiveTree.Leaf } else { LiveTree.Node(Box.new(live_tree(depth - 1)), Box.new(live_tree(depth - 1))) }
+}
+
+priv fn live_leaves(t: LiveTree) -> u64 {
+    match t {
+        LiveTree.Leaf => 1
+        LiveTree.Node(a, b) => live_leaves(a.get()) + live_leaves(b.get())
+    }
+}
+
+/// The bytes and blocks a map of `n` strings, a grown string and a boxed tree add while they live.
+priv fn live_of_mixed(n: u64) -> (u64, u64) {
+    let before: u64 = live_bytes()
+    let blocks_before: u64 = std.perf.heap_live_blocks() ?? 0
+    let names = Map.new<u64, str>()
+    let all: str = ""
+    for i: u64 in 0..n {
+        names.insert(i, "a name too long to be kept inside its handle: $i of $n")
+        all.push("0123456789")
+    }
+    let tree = live_tree(6)
+    let during: u64 = live_bytes()
+    let blocks: u64 = std.perf.heap_live_blocks() ?? 0
+    let _ = (names.len() + all.len + live_leaves(tree)).black_box()
+    (during - before, blocks - blocks_before)
+}
+
+test "heap_live_bytes counts what a test holds and is back where it was once that is dropped" {
+    if !(std.os.target() is .Linux | .MacOs) {
+        assert std.perf.heap_live_bytes() is .None
+        return
+    }
+    let start: u64 = live_bytes()
+    let start_blocks: u64 = std.perf.heap_live_blocks() ?? std.u64.MAX
+    assert start != std.u64.MAX && start_blocks != std.u64.MAX
+    let small: u64 = live_of_vec(1000)
+    assert small >= 8000 && small < 8100
+    assert live_bytes() == start
+    let (mixed, blocks) = live_of_mixed(200)
+    assert mixed > 200 * 48 && blocks > 200
+    assert live_bytes() == start
+    assert (std.perf.heap_live_blocks() ?? std.u64.MAX) == start_blocks
+}
+
+test "heap_live_bytes gives the same count for the same work and grows with what is held" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    let small: u64 = live_of_vec(1000)
+    let again: u64 = live_of_vec(1000)
+    let large: u64 = live_of_vec(4000)
+    assert small == again
+    // Four times the numbers: four times the bytes, but for the block's few bytes of its own.
+    assert large > small * 3 && large <= small * 4
+    let (mixed, blocks) = live_of_mixed(200)
+    let (mixed_again, blocks_again) = live_of_mixed(200)
+    assert mixed == mixed_again && blocks == blocks_again
+}
