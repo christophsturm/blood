@@ -1,5 +1,6 @@
 /// Growth tests: how the work of a parse grows with its input, counted in steps with
-/// `std.perf.count_steps` so the answer is the same on every run and every machine.
+/// `std.perf.count_steps`, and how much its tree holds, counted with `std.perf.heap_live_bytes`, so
+/// the answers are the same on every run and every machine.
 namespace tree_sitter
 
 priv fn tiny_source(items: u64) -> std.bytes.Bytes {
@@ -28,5 +29,34 @@ test "a fresh parse with a caller's scanner takes steps in proportion to its inp
     let large = tiny_parse_steps(lang, 256)
     assert small > 64 && small == again
     // Four times the input: linear work stays under 4.5 times the steps.
+    assert large > small * 3 && large * 1000 <= small * 4500
+}
+
+/// What the heap holds now, or a number no run holds where nothing tracks.
+priv fn tiny_live() -> u64 { std.perf.heap_live_bytes() ?? std.u64.MAX }
+
+/// The bytes the tree of a fresh parse of `items` repetitions holds, and the bytes still held once
+/// the tree and its parser are dropped.
+priv fn tiny_tree_bytes(lang: Language, items: u64) -> (u64, u64) {
+    let src = tiny_source(items)
+    let start = tiny_live()
+    let p = parser_new()
+    parser_set_custom_scanner(mut p, tiny_scan)
+    let tree = parse_fresh(mut p, lang, src.view_of())
+    let held = tiny_live() - start
+    let _ = tree.root.black_box()
+    let left = tiny_live() - start
+    let _ = src.len().black_box()
+    (held, left)
+}
+
+test "the tree of a fresh parse holds bytes in proportion to its input and gives them all back" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    let lang = tiny_language()?
+    let (small, small_left) = tiny_tree_bytes(lang, 64)
+    let (again, _) = tiny_tree_bytes(lang, 64)
+    let (large, large_left) = tiny_tree_bytes(lang, 256)
+    assert small > 64 && small == again
+    assert small_left == 0 && large_left == 0
     assert large > small * 3 && large * 1000 <= small * 4500
 }
