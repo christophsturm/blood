@@ -21,15 +21,15 @@ need only an error, and `:language(name)` keeps a case to that grammar.
 ## Scanners
 
 A grammar without external tokens needs nothing more. For one with a `src/scanner.c`, the scanner is
-ported to Blood and registered by grammar name in `scan.blood`:
+ported to Blood and registered by grammar name in `scan/registry.blood`:
 
 | Grammar | Scanner |
 |---|---|
-| `rust` | `scan_rust.blood` |
-| `typescript`, `tsx` | `scan_typescript.blood` |
-| `kotlin` | `scan_kotlin.blood` |
-| `swift` | `scan_swift.blood` |
-| `blood` | `scan_blood.blood` |
+| `rust` | `scan/rust.blood` |
+| `typescript`, `tsx` | `scan/typescript.blood` |
+| `kotlin` | `scan/kotlin.blood` |
+| `swift` | `scan/swift.blood` |
+| `blood` | `scan/blood.blood` |
 
 Each follows its C original function by function. Where they differ: C's `iswspace`, `iswalpha` and
 `iswdigit` answer for ASCII only here, as in the "C" locale.
