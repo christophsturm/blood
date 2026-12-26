@@ -12,6 +12,37 @@ pub fn std.perf.heap_allocs() -> u64 = @intrinsic("heap_allocs");
 /// Cumulative heap bytes this thread has allocated so far (buffer, string, slab, and cell blocks).
 pub fn std.perf.heap_bytes() -> u64 = @intrinsic("heap_bytes");
 
+/// Heap bytes the program holds: the bytes of every block allocated since the first call and not
+/// freed yet. The first call starts the tracking and answers `0`; it stays on for the rest of the
+/// process and slows every later allocation, so it is for tests. The count is the same on every
+/// run: each block weighs what [[std.perf.heap_bytes]] charged for it, whatever the allocator
+/// keeps cached. Read it before and after the work and compare.
+///
+/// It counts buffers (`Vec`, `Map`, `Bytes`), strings and `Box` blocks of this thread and of
+/// threads started after the first call. It does not count `Shared` cells, the cells of an enum
+/// that holds itself without a `Box`, arenas, or continuation frames. `None` where nothing can track: Windows,
+/// WebAssembly, a worker thread, or after more than about three million blocks were live at once.
+/// The interpreter refuses a test that reads it, as it does any test that needs the host.
+pub fn std.perf.heap_live_bytes() -> Option<u64> {
+    match std.perf.heap_live() {
+        .Some((bytes, _)) => .Some(bytes)
+        .None => .None
+    }
+}
+
+/// How many heap blocks the program holds, counted as [[std.perf.heap_live_bytes]] counts bytes.
+pub fn std.perf.heap_live_blocks() -> Option<u64> {
+    match std.perf.heap_live() {
+        .Some((_, blocks)) => .Some(blocks)
+        .None => .None
+    }
+}
+
+priv fn std.perf.heap_live() -> Option<(u64, u64)> {
+    if !std.rt.heap_live_track() { return .None }
+    std.rt.heap_live_totals()
+}
+
 /// Buffer copy operations this thread has performed so far: the count `@budget(max_buffer_copies)` charges.
 pub fn std.perf.buffer_copies() -> u64 = @intrinsic("buffer_copies");
 
