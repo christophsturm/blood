@@ -21,7 +21,7 @@ Leaves: `v.text`, `button`, `label`, `toggle`, `field`/`text_field`, `editor`, `
 
 `ui.Box` defaults to `w: .Fill, h: .Hug` (contrast `tui.Box` below). `pressed_bg` wins when pressed or keyboard-focus-visible (falling back to `hover_bg`); explicit `bg: .Some(c)` disables auto-tinting, and there is no `hover_color`/`hover_border`. Derive via `with_*` or `ui.Style { ..., ..base }`; inline `style: v.style(...)` for one use, hoist `let st = v.style(...)` outside loops when reused, and never cache a `StyleId` across frames (no post-hoc setters; use `Scene.intern_style` outside `draw`). `ui.Color` stores linear RGBA: blend in encoded sRGB with `Color.over_srgb`/`mix_srgb` (plus `with_alpha`/`scale_alpha`) rather than interpolating linear channels. `ui.tokens.TextOverflow.FadeEnd { width }` sets `RichLine.fade_width` in raw `Pt64` (`1/64` pt) only on overflow.
 
-A whole app, to paste below `namespace app`:
+Paste this below `namespace app`.
 
 ```blood
 @derive(Copy, Eq) pub enum Msg { Flip }
@@ -44,7 +44,7 @@ pub fn main() -> u8 { provide { ui.WindowHost } { ui.app.run("Prefs", 320.0, 200
 
 `ui.app.run(title, w, h, move state, draw, on) -> u8` (`0` clean, `2` open failed; dark standard window). Multi-window: `ui.app.Runner.open<WinId, Msg>()`, `defer r.close()`, `r.next(mut state, shell, draw, update) -> bool`. Manifest: `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`, `Dep { name: "ui.app", source: .Blood, allow_ffi: true }` (`.Dark` skips `ui.tokens`). Low-level: `ui.Scene.open`, `ui.Window.open`, `sh.run_app`, `poll_inputs`/`step_host`.
 
-Tests: `ui.FakeShell {}`, `ui.Window.headless(.Dark)`, `ui.OutlineText {}`; warm twice + `invalidate()` before `std.perf.heap_allocs() == before`.
+For cacheable tests use one `ui.Headless.new()`, `ui.FakeShell` and `ui.OutlineText`. For `ui.Window.headless(.Dark)` allocation checks, warm twice then `invalidate()`.
 
 Never write `Window.core.fb`/`sh.a11y_*`; measure via `v.measure_text`/`measure_bytes`; `Style.overlay: true` defaults `blocks_input: true`.
 

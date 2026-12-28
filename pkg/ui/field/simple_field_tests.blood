@@ -481,8 +481,12 @@ test "View.field works inside View.scope for edits, selection-only moves, and pr
 }
 
 test "View.field handles IME preedit, commit, and multiline normalization stability" {
+    let h = ui.Headless.new()
+    let w: ui.Scene<SimpleMsg> = h.scene(64, 360.0, 200.0)
+    let sh = ui.FakeShell {}
     let app = SimpleApp { bare: "", inline_s: "a\nb" }
-    let (w, sh, text) = open_simple(app)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, simple_app_draw)
 
     let id_bare = ui.key("root").child("bare")
     let id_inline = ui.key("root").child("inline")
