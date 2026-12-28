@@ -77,7 +77,7 @@ Conflicts that come back every time when `perf-heap-live-counter` is merged afte
 
 - `docs/guide/perf.md`: both add a name to the "In code:" line. Keep both names; stay under the cap.
 - `compiler/drive/guide_data.blood`: take either side, then regenerate it with `gen-guide`.
-- `std/perf_tests.blood`: both append at the end. Keep both, and re-add the `}` and blank line that close the last step test (git treats the shared closing brace as one line). `blood check std/perf_tests.blood` must pass before committing the merge.
+- `std/perf_tests.blood`: both append at the end. Keep both, and re-add the `}` and blank line that close the last step test (git treats the shared closing brace as one line). `blood check std/perf_tests.blood` must pass before committing the merge; run it with the installed integration compiler, because the seed refuses the step intrinsic.
 
 Then `tools/kaizen-check --strict` on `integration`.
 
