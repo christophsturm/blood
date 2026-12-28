@@ -54,7 +54,13 @@ Read upstream's new `AGENTS.md` once: a changed gate or rule there may need a ma
 git rebase --onto local $old_local <branch>     # once per branch in the table, one at a time
 ```
 
-Use `--onto` with the recorded commit, not a plain `git rebase local`: `local` was rewritten, and a plain rebase would try to replay its old commits. Check `git status` after each one: a loop over branches keeps going after a conflict and hides it. Resolve by keeping upstream's new shape and re-adding our part. Seen so far: `compiler/query/stage_inst.blood`, where upstream adds ops to a `match` arm that the step counter also extends.
+Use `--onto` with the recorded commit, not a plain `git rebase local`: `local` was rewritten, and a plain rebase would try to replay its old commits. Check `git status` after each one: a loop over branches keeps going after a conflict and hides it. Resolve by keeping upstream's new shape and re-adding our part. Seen so far, all in `perf-native-step-counter`:
+
+- `compiler/query/stage_inst.blood` and `stage_unit.blood`: upstream changes a condition or `match` arm that we extend with `.StepsSpent`.
+- `compiler/ir/intrinsics.blood` when upstream adds intrinsics: keep theirs and append `StepsSpent` after the last one, in the enum, the `ROW_*` constants, `ROWS`, and the `row_of` match; raise every array length by one. Then fix the numbers the tests pin: the row count and our ordinal in `compiler/ir/intrinsics_tests.blood`, and the row count, wire length and digest in `compiler/cfg/cfg_tests.blood` (run the test with the branch compiler; the failing assert prints the new digest).
+- A file upstream deleted that one of our commits still edits (`compiler/drive/guide_data.blood` once): `git rm` it and continue.
+
+If a rule file has to change during the sync (upstream renamed a gate, a new seed), commit that on `local` before this step, so the branches are rebased only once.
 
 ## 4. Gate each branch
 
@@ -65,7 +71,6 @@ Lint prints upstream's own findings too. To see whether any are ours, use `ratch
 `blood-dev kaizen --strict` on `local` and on every branch. It has caught what tests did not:
 
 - `docs/guide/*.md` pages have a size cap (5,500 bytes for `perf.md`). Keep our additions to a name on an existing line; details go in `///` docs.
-- After any guide edit: `blood-dev gen-guide --out compiler/drive/guide_data.blood`.
 - A folder may not hold a family of `x_*` files; move them into `x/`.
 
 ## 5. Recreate `integration`
@@ -79,7 +84,6 @@ git cherry-pick <the commits recorded in step 1>
 Conflicts that come back every time when `perf-heap-live-counter` is merged after `perf-native-step-counter`:
 
 - `docs/guide/perf.md`: both add a name to the "In code:" line. Keep both names; stay under the cap.
-- `compiler/drive/guide_data.blood`: take either side, then regenerate it with `gen-guide`.
 - `std/perf_tests.blood`: both append at the end. Keep both, and re-add the `}` and blank line that close the last step test (git treats the shared closing brace as one line). `blood check std/perf_tests.blood` must pass before committing the merge; run it with the installed integration compiler, because the seed refuses the step intrinsic.
 
 Then `blood-dev kaizen --strict` on `integration`.
@@ -101,7 +105,7 @@ With `~/.blood/toolchains/integration` first on `PATH`:
 - The tests of every feature: `std/perf_tests.blood std/rt/buf_tests.blood std/sync/shared_tests.blood std/hot_tests.blood pkg/tree_sitter/ compiler/ir/intrinsics_tests.blood compiler/query/stage_unit_tests.blood`, and `-k steps` in `compiler/asm/native_tests.blood compiler/cfg/cfg_tests.blood`. Add the tests of any branch added since.
 - The runtime tests again under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
 - `blood check` and `blood lint` on `pkg/tree_sitter/ apps/ts-corpus/`.
-- Grammar corpora, if the tree-sitter branch or its dependencies changed: build `ts_corpus.main` and run it on the grammars in `/Volumes/thundy/Projects/codeStructure/grammars`. Baseline: Go 67 of 69, Rust 171 of 174, Kotlin 22 of 25, Swift 332 of 333, Blood 36 of 36, TypeScript 114 of 114, TSX 114 of 114. A lower number is a regression.
+- Grammar corpora, if the tree-sitter branch or its dependencies changed: build `ts_corpus.main` and run it on the grammars in `/Volumes/thundy/Projects/codeStructure/grammars`. Baseline: Go 67 of 69, Rust 171 of 174, Kotlin 22 of 26 (the grammar's `scanner.c` gained a rule on 2026-12-26 that `apps/ts-corpus/scan/kotlin.blood` does not have yet), Swift 332 of 333, Blood 36 of 36, TypeScript 114 of 114, TSX 114 of 114. A lower number is a regression.
 
 ## 8. Finish
 

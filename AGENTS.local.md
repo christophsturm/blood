@@ -32,7 +32,15 @@ No `blood` is on `PATH`. Build and test with the seed that `.github/release/seed
 export PATH=~/.blood/toolchains/v0.0.25:$PATH   # the tag from seed.json; install with: blood toolchain install 0.0.25
 ```
 
-A change to `std/`, `pkg/` or `apps/` only: the seed tests the working tree directly. A change to `compiler/`: build a compiler from the branch into the session scratchpad (`blood build blood.drive.main -o <scratchpad>/blood`, about a minute) and test with that one. When `std/` on the branch uses something the seed does not know (the step counter does), `check`, `lint` and `ratchet-diff` also need that compiler first on `PATH`; `blood-dev` still comes from the seed.
+A change to `std/`, `pkg/` or `apps/` only: the seed tests the working tree directly. A change to `compiler/`: build a compiler from the branch into the session scratchpad (`blood build blood.drive.main -o <scratchpad>/blood`, about a minute) and test with that one. When `std/` on the branch uses something the seed does not know (the step counter does), `check`, `lint` and `ratchet-diff` also need that compiler first on `PATH` (`ratchet-diff` runs whichever `blood` comes first).
+
+`blood-dev` is built from the checkout, as upstream's CI does, because the seed's copy falls behind the repo within a day (its `kaizen` then fails on plain `dev`). It takes a few seconds:
+
+```sh
+BLOOD_STD_STORE=0 sh tools/build-bdev.sh ~/.blood/toolchains/v0.0.25/blood <scratchpad>/bdev/src <scratchpad>/bdev/db <scratchpad>/bdev/blood-dev
+```
+
+Use that binary wherever this file or the skill says `blood-dev`.
 
 ## Starting a new feature
 
