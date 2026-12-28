@@ -23,10 +23,13 @@ old_local=$(git rev-parse local)         # the commit every feature branch sits 
 
 If the pinned tag changed, install it (`blood toolchain install X.Y.Z`, no leading `v`) and use it for everything below. Never build with an older seed "to see if it still works".
 
-Record the commits that live only on `integration`, oldest first, before the branch is recreated. Replace the branch list with the one in the table:
+Record the commits that live only on `integration`, oldest first, before the branch is recreated:
 
 ```sh
-git rev-list --no-merges --reverse integration --not local <every feature branch> | xargs -n1 git log -1 --format='%H %s'
+git rev-list --first-parent --no-merges --reverse local..integration | xargs -n1 git log -1 --format='%H %s'
+```
+
+Feature commits reach `integration` through merges, so the non-merge commits on its first-parent line are exactly the ones made there. Run this before `local` moves.| xargs -n1 git log -1 --format='%H %s'
 ```
 
 ## 2. Move `dev` and `local`
@@ -59,7 +62,7 @@ Per branch, with `local` as the base (see the finish gate in `AGENTS.local.md`).
 
 Lint prints upstream's own findings too. To see whether any are ours, use `ratchet-diff`, or lint the same paths on `dev` with the same binary and diff the two outputs.
 
-`tools/kaizen-check --strict` on `local` and on every branch. It has caught what tests did not:
+`blood-dev kaizen --strict` on `local` and on every branch. It has caught what tests did not:
 
 - `docs/guide/*.md` pages have a size cap (5,500 bytes for `perf.md`). Keep our additions to a name on an existing line; details go in `///` docs.
 - After any guide edit: `blood-dev gen-guide --out compiler/drive/guide_data.blood`.
@@ -79,7 +82,7 @@ Conflicts that come back every time when `perf-heap-live-counter` is merged afte
 - `compiler/drive/guide_data.blood`: take either side, then regenerate it with `gen-guide`.
 - `std/perf_tests.blood`: both append at the end. Keep both, and re-add the `}` and blank line that close the last step test (git treats the shared closing brace as one line). `blood check std/perf_tests.blood` must pass before committing the merge; run it with the installed integration compiler, because the seed refuses the step intrinsic.
 
-Then `tools/kaizen-check --strict` on `integration`.
+Then `blood-dev kaizen --strict` on `integration`.
 
 ## 6. Rebuild and install
 
