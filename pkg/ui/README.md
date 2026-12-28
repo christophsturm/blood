@@ -227,12 +227,13 @@ To name `motion.*` types or tokens directly (such as `motion.Spring` or `motion.
 
 ## Test without a window
 
-The same `draw` and `on` run in a test with no window. `ui.FakeShell` stands in for the GPU and `ui.OutlineText` for fonts.
+Use one `ui.Headless` session per test to run the same `draw` and `on` without a window. The session assigns group identities locally. `ui.FakeShell` counts what the frame presents and `ui.OutlineText` supplies fixed font metrics.
 
 ```blood
 test "clicking Add counts up" {
     let s = State {}
-    let w = ui.Scene.open<Msg>(64, 320.0, 160.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 320.0, 160.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let add = ui.key("root").child("buttons").child("add")
@@ -241,7 +242,11 @@ test "clicking Add counts up" {
 }
 ```
 
-`w.input_with` also takes pointer and key events, such as `.Down { x, y }` and `.Key { key }`.
+`w.input_with` also takes pointer and key events, such as `.Down { x, y }` and `.Key { key }`. For a standalone builder, use `let v: ui.View<Msg> = h.view(64, 320.0, 160.0)`. Create every view and scene in the test from the same `h`. Each fresh session restarts numbering, so never pass groups between sessions.
+
+For a sequence of inputs, `tape.replay_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)` records frame kinds and accessibility updates. Use `tape.replay` for apps that implement `ui.App`. Only `tape.run_with` and `tape.run` sample heap allocations and support `allocs_from`.
+
+Run `blood test --json` twice on the test and look for `"cached": true` on the second run. Layout can be `Pure`. Input handling reads the target OS for key bindings, so it can be `TargetPure` and cache per target. The whole test must qualify. Regular `View.new` and `Scene.open`, native windows, `ui.Rev.new`, and heap counters still reach runtime state.
 
 ## More windows and other platforms
 

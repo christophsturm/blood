@@ -1234,10 +1234,8 @@ test "FieldSpec font override applies while keeping style attached and .None inh
 
 namespace ui
 
-test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group handles" {
-    let v1 = ui.View.empty<u64>(200.0, 200.0)
-    let v2 = ui.View.empty<u64>(200.0, 200.0)
-    assert v1.group_gen != 0u64 && v2.group_gen != 0u64 && v1.group_gen != v2.group_gen
+priv fn check_group_pair(mut v1: View<u64>, mut v2: View<u64>) {
+    assert v1.group_gen != v2.group_gen
 
     let g1 = v1.open_col("a", ui.Box {})
     let g2 = v2.open_col("b", ui.Box {})
@@ -1245,13 +1243,56 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
     assert v1.open.len() == 1u64
     v2.end(move g2_back)
     v2.finish_build()
+    v1.end(move g1)
+    v1.finish_build()
+}
+
+test "live views reject groups from other live and headless views" {
+    let a = View.empty<u64>(200.0, 200.0)
+    let b = View.empty<u64>(200.0, 200.0)
+    check_group_pair(mut a, mut b)
+    let h = Headless.new()
+    let c: View<u64> = h.view(64, 200.0, 200.0)
+    a.begin()
+    c.begin()
+    check_group_pair(mut a, mut c)
+}
+
+test "headless scenes keep live, draft and recreated probe groups distinct" {
+    let h = Headless.new()
+    let w: Scene<u64> = h.scene(8, 200.0, 200.0)
+    let other: Scene<u64> = h.scene(8, 200.0, 200.0)
+    check_group_pair(mut w.slab.v, mut other.slab.v)
+    w.slab.v.begin()
+    w.draft.begin()
+    check_group_pair(mut w.slab.v, mut w.draft)
+    let draft = w.draft.group_gen
+    w.staged = true
+    begin_probe_draw(mut w, Id.none(), false)
+    let first = w.draft.group_gen
+    assert first != draft
+    assert first != w.slab.v.group_gen
+    w.clear_probe_backup()
+    w.staged = true
+    begin_probe_draw(mut w, Id.none(), false)
+    assert w.draft.group_gen != first
+    w.clear_probe_backup()
+}
+
+test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group handles" {
+    let h = ui.Headless.new()
+    let v1: ui.View<u64> = h.view(64, 200.0, 200.0)
+    let v2: ui.View<u64> = h.view(64, 200.0, 200.0)
+    check_group_pair(mut v1, mut v2)
+    v1.begin()
+    let g1 = v1.open_col("a", ui.Box {})
 
     // Child scope gets a distinct group_gen and rejects a matching-index Group with parent's gen.
     let gen1 = v1.group_gen
     v1.scope("child", |move m: u64| -> u64 { m }, |mut child| {
-        assert child.group_gen != 0u64 && child.group_gen != gen1
+        assert child.group_gen != gen1
         let cg = child.open_row("inner", ui.Box {})
-        let v3 = ui.View.empty<u64>(100.0, 100.0)
+        let v3: ui.View<u64> = h.view(64, 100.0, 100.0)
         v3.group_gen = gen1
         v3.label("pad")
         let fg = v3.open_row("inner", ui.Box {})
@@ -1268,10 +1309,10 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
     // Stale Group from a prior frame (before View.begin) is rejected even at the same node index.
     v1.begin()
     let stale_gen = v1.group_gen
-    assert stale_gen != gen1 && stale_gen != 0u64
+    assert stale_gen != gen1
     let g_old = v1.open_col("stale", ui.Box {})
     v1.begin()
-    assert v1.group_gen != stale_gen && v1.group_gen != 0u64
+    assert v1.group_gen != stale_gen
     let g_fresh = v1.open_col("fresh", ui.Box {})
     let assert .Some(g_old_back) = v1.try_end(move g_old)
     assert v1.open.len() == 1u64
@@ -1279,7 +1320,7 @@ test "View.try_end rejects foreign-view, stale-frame, and outer-scope Group hand
     v1.finish_build()
 
     // Consume the rejected linear handle cleanly using its original generation.
-    let v_tmp = ui.View.empty<u64>(100.0, 100.0)
+    let v_tmp: ui.View<u64> = h.view(64, 100.0, 100.0)
     v_tmp.label("slot")
     v_tmp.open.push(0u32)
     v_tmp.group_gen = stale_gen

@@ -84,28 +84,33 @@ priv fn normalize_field_text_with_cursors(
     text: str, mode: FieldLineMode, cursor_start: u32, cursor_end: u32,
 ) -> (str, u32, u32) {
     let out: str = ""
-    std.text.reserve(mut out, text.len)
     let raw_s = cursor_start.to_u64()
     let raw_e = cursor_end.to_u64()
     let map_s: u64 = 0u64
     let map_e: u64 = 0u64
-    let at: u64 = 0u64
+    // Append intact runs in bulk without reading the allocator on the pinned compiler.
+    let start: u64 = 0
+    let at: u64 = 0
     let cr = false
     while at < text.len {
         let c = std.text.decode_char(text, at)
-        at += c.len
-        if c.c == '\n' && cr { cr = false; continue }
-        cr = c.c == '\r'
-        if cr || c.c == '\n' || c.c == 0x2028 || c.c == 0x2029 || c.c == 0x85 {
-            out.push(if mode is .Multi { "\n" } else { " " })
-        } else if c.c == '\t' {
-            out.push(if mode is .Multi { "\t" } else { " " })
-        } else if c.c >= 32 && (c.c < 127 || c.c >= 160) {
-            out.push_char(c.c)
+        let next = at + c.len
+        if c.c < 32 || (c.c >= 127 && c.c < 160) || c.c == 0x2028 || c.c == 0x2029 {
+            out.push(text[start..at])
+            if c.c == '\r' || (c.c == '\n' && !cr) || c.c == 0x2028 || c.c == 0x2029 || c.c == 0x85 {
+                out.push(if mode is .Multi { "\n" } else { " " })
+            } else if c.c == '\t' {
+                out.push(if mode is .Multi { "\t" } else { " " })
+            }
+            start = next
         }
-        if at <= raw_s { map_s = out.len }
-        if at <= raw_e { map_e = out.len }
+        cr = c.c == '\r'
+        at = next
+        let written = out.len + (at - start)
+        if at <= raw_s { map_s = written }
+        if at <= raw_e { map_e = written }
     }
+    out.push(text[start..at])
     (move out, ui.engine.field_u64_to_u32(map_s), ui.engine.field_u64_to_u32(map_e))
 }
 
@@ -177,7 +182,6 @@ pub fn TextField.select_all(mut f: TextField) {
 
 pub fn field_splice(s: str, lo: u64, hi: u64, text: str) -> str {
     let out: str = ""
-    std.text.reserve(mut out, s.len - (hi - lo) + text.len)
     out.push(s[0..lo])
     out.push(text)
     out.push(s[hi..s.len])

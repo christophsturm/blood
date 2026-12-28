@@ -1,6 +1,6 @@
 /// The headless host: `OutlineText` measures with fixed advances, `FakeShell` counts what each
 /// frame presented, and a `Tape` replays inputs one frame each, recording every frame's kind,
-/// the heap allocations it made and the size of its a11y update.
+/// the size of its a11y update and, for measured runs, its heap allocations.
 namespace ui
 
 /// Deterministic text metrics: at body size every UTF-8 scalar is `advance` wide, a line is
@@ -163,6 +163,8 @@ impl ui.engine.Backend for ui.FakeShell {
     }
     /// The counts above are the frame's own projection, so the step builds it.
     fn projects_paint() -> bool { true }
+    // No slot writes. A real release or replacement watermark always supersedes this stamp.
+    fn image_stamp() -> u64 { 1 }
     fn fullscreen(mut sh: ui.FakeShell) { sh.fullscreens = sh.fullscreens + 1 }
     fn access(mut sh: ui.FakeShell, a: ui.engine.Access) {
         sh.a11y_updates = sh.a11y_updates + 1
@@ -174,12 +176,29 @@ impl ui.engine.Backend for ui.FakeShell {
 /// Inputs replayed one per frame; `Input.Tick` with nothing due makes an idle frame.
 pub struct Tape { pub steps: Vec<ui.Input> }
 
-/// What a tape run saw: each frame's kind, the allocations its input and step made, and the
-/// size of its a11y update (`TreeUpdate.size`).
+/// Each frame's kind and a11y update size (`TreeUpdate.size`). Only `run` and `run_with`
+/// measure allocations. For `replay` and `replay_with`, `allocs` is empty.
 pub struct TapeRun { pub kinds: Vec<ui.engine.FrameKind>, pub allocs: Vec<u64>, pub a11y: Vec<u64> }
 
-/// Steps the window once for each input using `draw` and `on`, after routing that input.
-/// Both result buffers are filled before the first frame, so recording costs no allocation.
+priv fn tape_run(n: u64, sample: Option<fn() -> u64>) -> TapeRun {
+    let allocs: Vec<u64> = if sample.is_some() { Vec.filled(n, 0) } else { [] }
+    TapeRun { kinds: Vec.filled(n, ui.engine.FrameKind.Idle), allocs: move allocs, a11y: Vec.filled(n, 0) }
+}
+
+priv fn sample_allocs() -> u64 { std.perf.heap_allocs() }
+
+/// Routes each input and steps one frame without sampling the runtime's heap counters.
+@inline
+pub fn Tape.replay_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    t: Tape, mut w: Scene<Msg>, mut app: A, mut shell: S, text: T,
+    draw: (A, mut View<Msg>) -> () from { draw },
+    on: (mut A, move Msg, move Cmds<Msg>) -> Cmds<Msg> from { w, on },
+) -> TapeRun {
+    play_with(t, mut w, mut app, mut shell, text, draw, on, .None)
+}
+
+/// Like `replay_with`, measuring each input and frame's heap allocations. All result
+/// buffers are filled before the first frame, so recording costs no allocation.
 @inline
 pub fn Tape.run_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(
     t: ui.Tape,
@@ -190,10 +209,19 @@ pub fn Tape.run_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: 
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
 ) -> ui.TapeRun {
-    let n = t.steps.len()
-    let run = ui.TapeRun { kinds: Vec.filled(n, ui.engine.FrameKind.Idle), allocs: Vec.filled(n, 0), a11y: Vec.filled(n, 0) }
-    for i in 0..n {
-        let before = std.perf.heap_allocs()
+    play_with(t, mut w, mut app, mut shell, text, draw, on, .Some(sample_allocs))
+}
+
+@inline
+priv fn play_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    t: Tape, mut w: Scene<Msg>, mut app: A, mut shell: S, text: T,
+    draw: (A, mut View<Msg>) -> () from { draw },
+    on: (mut A, move Msg, move Cmds<Msg>) -> Cmds<Msg> from { w, on },
+    sample: Option<fn() -> u64>,
+) -> TapeRun {
+    let run = tape_run(t.steps.len(), sample)
+    for i in 0..t.steps.len() {
+        let before = if sample is .Some(read) { read() } else { 0u64 }
         let (drv, pump) = ui.engine.InputDriver.begin_input(mut w, t.steps[i], 0u64)
         let stepping = false
         let ctx = ui.StepCtx {}
@@ -236,23 +264,32 @@ pub fn Tape.run_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: 
             pump = drv.after_draw(mut w)
         }
         done = true
-        run.allocs[i] = std.perf.heap_allocs() - before
+        if sample is .Some(read) { run.allocs[i] = read() - before }
         run.kinds[i] = kind
         run.a11y[i] = w.a11y.update.size()
     }
     run
 }
 
-/// Steps the window once for each input, after routing that input. Both result buffers are
-/// filled before the first frame, so recording costs no allocation.
+/// Routes each input and steps one frame without sampling the runtime's heap counters.
+pub fn Tape.replay<A: ui.App<Msg>, Msg: std.Clone, S: ui.engine.Backend, T: ui.engine.TextSystem>(t: Tape, mut w: Scene<Msg>, mut app: A, mut shell: S, text: T) -> TapeRun {
+    play(t, mut w, mut app, mut shell, text, .None)
+}
+
+/// Like `replay`, measuring each input and frame's heap allocations.
 pub fn Tape.run<A: ui.App<Msg>, Msg: std.Clone, S: ui.engine.Backend, T: ui.engine.TextSystem>(t: ui.Tape, mut w: ui.Scene<Msg>, mut app: A, mut shell: S, text: T) -> ui.TapeRun {
-    let n = t.steps.len()
-    let run = ui.TapeRun { kinds: Vec.filled(n, ui.engine.FrameKind.Idle), allocs: Vec.filled(n, 0), a11y: Vec.filled(n, 0) }
-    for i in 0..n {
-        let before = std.perf.heap_allocs()
+    play(t, mut w, mut app, mut shell, text, .Some(sample_allocs))
+}
+
+priv fn play<A: ui.App<Msg>, Msg: std.Clone, S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    t: Tape, mut w: Scene<Msg>, mut app: A, mut shell: S, text: T, sample: Option<fn() -> u64>,
+) -> TapeRun {
+    let run = tape_run(t.steps.len(), sample)
+    for i in 0..t.steps.len() {
+        let before = if sample is .Some(read) { read() } else { 0u64 }
         w.input(mut app, t.steps[i])
         let kind = w.step(app, mut shell, text)
-        run.allocs[i] = std.perf.heap_allocs() - before
+        if sample is .Some(read) { run.allocs[i] = read() - before }
         run.kinds[i] = kind
         run.a11y[i] = w.a11y.update.size()
     }
@@ -280,8 +317,8 @@ pub fn TapeRun.a11y_text(r: ui.TapeRun) -> str {
     out
 }
 
-/// The heap allocations made from frame `from` on.
-pub fn TapeRun.allocs_from(r: ui.TapeRun, from: u64) -> u64 {
+/// The heap allocations made from frame `from` on. Requires a measured tape run.
+pub fn TapeRun.allocs_from(r: ui.TapeRun, from: u64) -> u64 requires r.allocs.len() == r.kinds.len() {
     let total: u64 = 0
     for i in from..r.allocs.len() { total = total + r.allocs[i] }
     total

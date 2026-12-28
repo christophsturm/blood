@@ -16,7 +16,7 @@ Groups (`defer`-scoped): `v.col`/`row`/`stack`/`scroll(key, ui.Box{..}) { v => .
 
 Leaves: `v.text`, `text_box`, `label`, `button`, `button_box`, `action`, `toggle`, `field`/`text_field`, `editor`, `image`, `icon`, `canvas`/`canvas_static`, `rect`, `spacer`/`space`, `surface` (unstyled leaves add `*_styled`, except `text`/`*_box`/`rect`/`space`/`field`/`text_field`/`editor`). `v.on_click(move msg)`, `on_right_click`, `on_drag`, `on_input`, `v.key(key, mods, msg)`, `ui.key("a").child("b")`.
 
-Minimal app (below `namespace app`):
+Paste this below `namespace app`.
 
 ```blood
 @derive(Copy, Eq) pub enum Msg { Flip }
@@ -53,6 +53,8 @@ Responsive: prefer `ui.Sizing` (`.Fill`, `.Hug`, `.Fixed`), `min_*`/`max_*`, `v.
 
 ## Draw-purity and redraw traps
 
+For cacheable tests use one `ui.Headless.new()`, `ui.FakeShell` and `ui.OutlineText`. For `ui.Window.headless(.Dark)` allocation checks, warm twice then `invalidate()`.
+
 - `draw` replays on event probes and `v.measure_text`/`measure_bytes` misses (up to `ui.engine.MAX_MEASURE_PASSES` = 4): no I/O, mutation or RNG; `return` exits only the block.
 - Never cache `StyleId` across frames. `v.hovered()`/`is_hovered`/`hover_within` rebuild `draw` instead of paint-only `hover_*`.
 - `col_rev`/`row_rev` skip capture around `v.canvas` (use `canvas_static` if pure), `v.spring` and live fields/`v.editor`; `rev` must cover `b`, style and children.
@@ -63,7 +65,6 @@ Responsive: prefer `ui.Sizing` (`.Fill`, `.Hug`, `.Fixed`), `min_*`/`max_*`, `v.
 
 `ui.app.run(title, w, h, move state, draw, on) -> u8` (`0` clean, `2` open failed; dark window). Multi-window: `ui.app.Runner.open<WinId, Msg>()` (`open_headless`), `defer r.close()`, `r.next(mut state, shell, draw, update) -> bool`. Manifest: `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`, `Dep { name: "ui.app", source: .Blood, allow_ffi: true }` (`.Dark` skips `ui.tokens`). Low-level: `ui.Scene.open`, `ui.Window.open`, `sh.run_app`, `sh.poll_inputs`, `w.step_host`.
 
-Tests (`namespace ui`): `FakeShell {}`, `Window.headless(.Dark)`, `OutlineText {}`/`TestText`, `Tape.run`/`run_with`; warm twice + `invalidate()` before `std.perf.heap_allocs() == before`.
 
 Lints (`namespace ui`): `lint_layout`/`lint_layout_frame` (`LayoutLintConfig.strict()`, 18 `LayoutRule`s incl. `TinyHitTarget`, `ClipSlice`, `SiblingOverlap`, `DuplicateSiblingKey`, `ViewportRead`, `LowContrast`, `HoverLayoutShift`, `AuditDefect`), `lint_viewport_read`, `lint_contrast`/`lint_contrast_pixels`, `snapshot_rects` + `lint_layout_invariance`, `audit_frame_panes` (9 `AuditKind`s).
 
