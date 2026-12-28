@@ -1,6 +1,6 @@
 # Blood
 
-Self-hosting systems language written in Blood (native host bindings where needed). **Goal:** seconds from edit to complete verdict (types, ownership, reaching tests), through Blood only.
+Self-hosting programming language written in Blood (native host bindings where needed). **Goal:** seconds from edit to complete verdict (types, ownership, reaching tests), through Blood only.
 
 ## Route
 
@@ -30,9 +30,9 @@ blood check compiler/own/ && blood lint compiler/own/ # finish gate (once at end
 blood build --dev blood.drive.main -o /tmp/blood-new  # omit --dev for a release self-build
 ```
 
-Set `BLOOD_STD_STORE=0` (or empty) to disable mounting the sealed `std-store`; an invalid explicit path fails closed.
+Set `BLOOD_STD_STORE=0` (or empty) to disable the sealed `std-store` ([blood-defaults.md](docs/blood-defaults.md)).
 
-**Finish & PR gate:** run `blood check`, `blood lint`, `blood-dev ci ratchet-diff --base REF --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=REF tools/kaizen-check --strict` (plus reaching tests, `blood build` for binaries). Use `blood rewrite` (Linux/macOS) for mechanical sweeps. Tag `pub` breaks with a column-0 `Breaking:` line in the commit and PR body. Wait for review and green CI before merging.
+**Finish & PR gate:** run `blood check`, `blood lint`, `blood-dev ci ratchet-diff --base REF --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=REF blood-dev kaizen --strict` (plus reaching tests, `blood build` for binaries). Use `blood rewrite` (Linux/macOS) for mechanical sweeps. Tag `pub` breaks with a column-0 `Breaking:` line in the commit and PR body. Wait for review and green CI before merging.
 
 ## Docs in the code
 
@@ -40,10 +40,10 @@ Set `BLOOD_STD_STORE=0` (or empty) to disable mounting the sealed `std-store`; a
 
 ## Invariants
 
-- **Language & tooling:** write compiler, stdlib, packages, apps, and new repo tooling/config in Blood (or data-in-Blood like `package.blood`), not new `.sh`, `.ps1`, `.py`, or heavy `.yml` (keep Actions YAML thin). Rust is confined to `bench/wasm/rust/`, `bench/1brc/rust_1brc.rs`, and `bench/scheduler-eval/rust/`; Go to `bench/scheduler-eval/go/` (excluded test oracles stay out of the public export); Python is forbidden outside `tools/kaizen-check --strict`.
+- **Language & tooling:** write compiler, stdlib, packages, apps, and new repo tooling/config in Blood (or data-in-Blood like `package.blood`), not new `.sh`, `.ps1`, `.py`, or heavy `.yml` (keep Actions YAML thin). Rust is confined to `bench/wasm/rust/`, `bench/1brc/rust_1brc.rs`, and `bench/scheduler-eval/rust/`; Go to `bench/scheduler-eval/go/` (excluded test oracles stay out of the public export); Python is forbidden (enforced by `blood-dev kaizen --strict`).
 - **Pre-alpha, zero back-compat [remove when cutting Blood 1.0]:** no `@deprecated`, compat layers, legacy wrappers, or dead enums (syntax, internal APIs, CLI flags, `B2_*` env vars, wire codecs). Delete the old path, retarget tests, and sweep callers, docs, `tools/`, and `.github/workflows/` in one commit. Keep JSON `schema_version: 1`; bump binary on-disk headers only when old local caches would misread bytes.
-  - *Allowed exceptions (`tools/kaizen-check`):* external OS/protocol/RFC/UCD parity (`kaizen:allow-compat`), or a real seed/cutover blocker (`compat: expires: YYYY-MM-DD`, <=30d, plus a GitHub `debt` issue `#N` and concrete deletion trigger on the same line — never rewrite a met trigger into vague prose).
-  - *Live in-tree exceptions:* `retired_verb_hint` messages for retired verbs (`edit`, `status`, `forge`, `key`, excluded from `VERB_SPECS` and rejected as `UnknownCommand`; legacy `B2_*` fallback was retired after the `v0.0.16` seed pin).
+  - *Allowed exceptions (`blood-dev kaizen`):* external OS/protocol/RFC/UCD parity (`kaizen:allow-compat`), or a real seed/cutover blocker (`compat: expires: YYYY-MM-DD`, <=30d, plus a GitHub `debt` issue `#N` and concrete deletion trigger on the same line — never rewrite a met trigger into vague prose).
+  - *Live in-tree exceptions:* `retired_verb_hint` messages for retired verbs (`edit`, `status`, `forge`, `key`, `daemon`, excluded from `VERB_SPECS` and rejected as `UnknownCommand`; legacy `B2_*` fallback was retired after the `v0.0.16` seed pin).
 - **One canonical thing:** one type, API, knob, and flag per concept; never put an unimplemented CLI flag in `--help` (remove when retiring, re-add when implemented).
 - **Extend the owner, never mirror locally:** if `compiler/resolve/`, `compiler/check/`, `compiler/own/`, or another owner lacks an answer or helper, extend it or stop and flag the upstream gap instead of keeping a local copy (even to avoid a cache or wire bump).
 - **Canonical caches only:** for compiler caching, reuse `Stage<R>`, `compiler/store_v2/`, or an existing pruned cache; add no bespoke caches, `*_DOMAIN` constants, or raw `std.hash.Blake3.derive_key` / other raw BLAKE3 calls outside the digest and store owners in [docs/invariants.md](docs/invariants.md) (full rules there).
@@ -87,7 +87,7 @@ Only on `integration` (found again with the command in the `fork-sync` skill): t
 No `blood` is on `PATH`. Build and test with the seed that `.github/release/seed.json` pins, and with no other version:
 
 ```sh
-export PATH=~/.blood/toolchains/v0.0.23:$PATH   # the tag from seed.json; install with: blood toolchain install 0.0.23
+export PATH=~/.blood/toolchains/v0.0.25:$PATH   # the tag from seed.json; install with: blood toolchain install 0.0.25
 ```
 
 A change to `std/`, `pkg/` or `apps/` only: the seed tests the working tree directly. A change to `compiler/`: build a compiler from the branch into the session scratchpad (`blood build blood.drive.main -o <scratchpad>/blood`, about a minute) and test with that one. When `std/` on the branch uses something the seed does not know (the step counter does), `check`, `lint` and `ratchet-diff` also need that compiler first on `PATH`; `blood-dev` still comes from the seed.
@@ -98,7 +98,7 @@ A change to `std/`, `pkg/` or `apps/` only: the seed tests the working tree dire
 2. `git checkout -b <plain-kebab-name> local`. If the feature cannot work without another of our branches, say so before starting; cutting it from that branch is allowed but must be noted in the table.
 3. Before designing, search upstream for the same request (`gh search issues --repo anomalyco/blood ...`) and read what `AGENTS.md` routes to.
 4. Build it, with tests, docs and `///` comments in the same commit as the code.
-5. Finish gate on the branch, with `local` as the base: the tests that reach the change, `blood check`, `blood lint` (no findings of our own), `blood-dev ci ratchet-diff --base local --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=local tools/kaizen-check --strict`. A runtime or allocator change also runs its tests under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
+5. Finish gate on the branch, with `local` as the base: the tests that reach the change, `blood check`, `blood lint` (no findings of our own), `blood-dev ci ratchet-diff --base local --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=local blood-dev kaizen --strict`. A runtime or allocator change also runs its tests under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
 6. Commit on the feature branch. Local commits on feature branches, `local` and `integration` are part of this workflow and need no extra permission; pushing does.
 7. Add the row to the table (next section).
 
@@ -126,7 +126,7 @@ blood build blood.drive.main -o $T/blood                  # with the seed on PAT
 chmod -R u+rwX $T/std-store && rm -r $T/std-store && $T/blood build --std-store $T/std-store
 ```
 
-4. `tools/kaizen-check --strict` on `integration` as well.
+4. `blood-dev kaizen --strict` on `integration` as well.
 
 A project outside this repo depends on a package of ours with `source: .Git { url: "file:///Volumes/thundy/Projects/lang/blood", branch: "integration", path: "pkg/<name>" }`, and needs `blood pkg update` after `integration` changes.
 
