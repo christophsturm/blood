@@ -505,6 +505,7 @@ static size_t g_reenter_metal_during = 0;
 static CGSize g_reenter_on_resize = { 0, 0 };
 static uint32_t g_next_requests = 0;
 static uint64_t g_push_field_id = 0;
+static uint16_t g_traits;
 static char g_push_text[128] = "";
 static uint32_t g_push_sel_lo = 0, g_push_sel_hi = 0;
 static bool g_auto_commit_to_push = true;
@@ -564,7 +565,7 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
     if (g_push_field_id != 0) {
         uint32_t len = (uint32_t)strlen(g_push_text);
         UiA11yNode ed = {
-            .id = g_push_field_id, .w = 0.0f, .h = 0.0f,
+            .id = g_push_field_id, .w = 0.0f, .h = 0.0f, .reserved = g_traits,
             .value_at = 0, .value_len = len,
             .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi,
             .role = UI_A11Y_ROLE_TEXT_FIELD,
@@ -769,6 +770,14 @@ int main(void) {
         assert(NSEqualRanges([s selection], NSMakeRange(3, 0)));
         assert(g_push_sel_lo == 3 && g_push_sel_hi == 3);
 
+        g_traits = 137; // URL, no capitalization, Go.
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(s.input.keyboardType == UIKeyboardTypeURL && s.input.returnKeyType == UIReturnKeyGo);
+        assert(s.input.autocapitalizationType == UITextAutocapitalizationTypeNone && g_reloads == 1);
+        assert(NSEqualRanges([s selection], NSMakeRange(3, 0)));
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(g_reloads == 1);
+        g_traits = 32; // Prose, correction on.
         // Switching directly between two fields reseeds text and caret.
         g_push_field_id = 2002;
         strcpy(g_push_text, "World");
@@ -778,6 +787,15 @@ int main(void) {
         [s touchesEnded:ts withEvent:nil];
         assert([s.input.text isEqualToString:@"World"]);
         assert(NSEqualRanges([s selection], NSMakeRange(2, 0)));
+
+        assert(s.input.keyboardType == UIKeyboardTypeDefault && s.input.returnKeyType == UIReturnKeyDone);
+        assert(s.input.autocorrectionType == UITextAutocorrectionTypeYes && g_reloads == 2);
+        g_traits = 267; // Web search, no capitalization, Search.
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(s.input.keyboardType == UIKeyboardTypeWebSearch && s.input.returnKeyType == UIReturnKeySearch);
+        assert(s.input.autocorrectionType == UITextAutocorrectionTypeNo && g_reloads == 3);
+        assert(NSEqualRanges([s selection], NSMakeRange(2, 0)));
+        g_traits = 0;
 
         // Marked text composition is preserved while active.
         g_auto_commit_to_push = false;
