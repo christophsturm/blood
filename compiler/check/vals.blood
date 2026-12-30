@@ -71,11 +71,17 @@ pub fn v_bad(s: State, n: u32) -> blood.Unsupported {
 }
 
 pub fn v_new(mut s: State, move shape: VShape, ty: blood.TyId, origin: std.meta.Expr) -> u32 {
+    if shape is VShape.Place { local, .. } {
+        s.b.check_mut_lock(blood.Ordinal.of(local.to_u64()), site(origin))
+    }
     let id = s.vals.len().to_u32()
     s.vals.push(Val { shape, ty, origin: origin.id.to_u32(), body: s.cur })
     id
 }
 pub fn v_new_info(mut s: State, move shape: VShape, ty: blood.TyId, origin: std.meta.Expr, move info: VInfo) -> u32 {
+    if shape is VShape.Place { local, .. } {
+        s.b.check_mut_lock(blood.Ordinal.of(local.to_u64()), site(origin))
+    }
     let id = s.vals.len().to_u32()
     s.vals.push(Val { shape, ty, origin: origin.id.to_u32(), info, body: s.cur })
     id
