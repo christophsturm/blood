@@ -23,6 +23,9 @@ pub trait Backend {
     /// its own buffers answers `false`, so a frame builds only the hit targets it needs and no
     /// second projection of the same nodes that `present` would throw away.
     fn projects_paint() -> bool
+    /// One stamp per frame with live fading images. Native slots share the runtime's
+    /// invalidation clock. A backend without uploads can use a fixed initial stamp.
+    fn image_stamp() -> u64 { next_image_stamp() }
 }
 
 namespace ui
@@ -267,6 +270,8 @@ pub struct Scene<Msg> {
     /// First hovered handler that needs a leave check on the next tick.
     input_pending_leave: Option<ui.engine.InputTarget> = .None
     priv probe_view: Option<View<Msg>> = .None
+    // Slots 0 and 1 belong to the initial slab and draft. A discarded probe never gets its slot back.
+    priv last_view_slot: u64 = 1
     priv has_staged_backup: bool = false
     priv staged_measure_dropped: bool = false
     priv drag_cleared_leave_target: Option<ui.engine.InputTarget> = .None
@@ -294,9 +299,19 @@ pub fn Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg> {
 
 /// Supply a distinct stable window id when hosting more than one window.
 pub fn Scene.open_in<Msg>(window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg> {
+    open_scene<Msg>(.Live(std.sync.next_unique_id()), window, cap, vw, vh)
+}
+
+/// Opens a scene with deterministic group identities. Use `FakeShell` and `OutlineText`
+/// or `TestText` to step frames without reaching native resources.
+pub fn Headless.scene<Msg>(mut h: Headless, cap: u64, vw: f32, vh: f32, window: u64 = 1) -> Scene<Msg> {
+    open_scene<Msg>(next_root(mut h), window, cap, vw, vh)
+}
+
+priv fn open_scene<Msg>(root: GroupRoot, window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg> {
     let later_cap: u64 = if cap == 0u64 { 0u64 } else { std.num.max<u64>(ui.engine.LATER_RESERVE, cap / 2u64) }
     ui.Scene<Msg> {
-        slab: ui.engine.Frame.new<Msg>(cap, vw, vh)
+        slab: frame_from_view(cap, new_view<Msg>(cap, vw, vh, GroupGen { root }))
         eph: ui.engine.Ephemera.with_capacity(cap)
         motion: ui.engine.Tracks.new(cap)
         a11y: ui.engine.Access.new(cap)
@@ -305,7 +320,7 @@ pub fn Scene.open_in<Msg>(window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg>
         routing: ui.engine.Routing.new(window, cap)
         members: ui.engine.Membership.new(cap)
         bindings: ui.engine.Bindings.reserve<Msg>(cap)
-        draft: View.new<Msg>(cap, vw, vh)
+        draft: new_view<Msg>(cap, vw, vh, GroupGen { root, slot: 1 })
         pending: ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
         later: Vec.with_capacity(later_cap)
         cmd_buf: ui.Cmds.new<Msg>()
@@ -978,7 +993,10 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>, target: ui.Id, include_self: bo
         let cap = std.num.max<u64>(32u64, w.slab.v.decl.len())
         let scratch = match move w.probe_view {
             .Some(pv) => move pv
-            .None => View.new<Msg>(cap, w.slab.v.vw, w.slab.v.vh)
+            .None => {
+                w.last_view_slot += 1
+                new_view<Msg>(cap, w.slab.v.vw, w.slab.v.vh, GroupGen { root: w.slab.v.group_gen.root, slot: w.last_view_slot })
+            }
         }
         w.probe_view = .Some(move w.draft)
         w.draft = move scratch
@@ -1600,7 +1618,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             // rewrite only the hover bit on the rotated `slab.shown` and projected quads.
             w.hover_fast_hits = w.hover_fast_hits.wrapping_add(1u64)
             w.slab.swap_shown()
-            sync_hover_image_stamps(mut w.slab.shown)
+            sync_hover_image_stamps<S>(mut w.slab.shown)
             sync_hover_state(w.slab.v.decl, mut w.slab.shown, mut w.slab.out, projects_paint, w.eph.hover)
             let _ = w.routing.prepare_at(mut w.latch, w.members, w.slab.v.decl, w.slab.laid, w.slab.shown,
                 w.slab.out.hits, w.slab.v.fields, w.slab.v.field_stops, false, w.eph.pointer_x, w.eph.pointer_y,
@@ -1615,7 +1633,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             }
             w.slab.swap_shown()
             w.prev_pose_gen = old_shown_gen
-            ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
+            commit_scene<Msg, S>(mut w, kind)
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
             let focus_before = w.eph.focus
             let vis_before = w.slab.shown.focus_visible

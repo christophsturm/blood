@@ -1019,6 +1019,30 @@ priv fn fade_img_release_zero_alloc(mut sh: ui.Window, id: ui.ImageId) {
     core_note_image_release(mut sh.core, id)
 }
 
+test "headless image ghosts encode after unmount and respect native invalidation" {
+    let h = ui.Headless.new()
+    let w: ui.Scene<FadeImgTestMsg> = h.scene(16, 200.0, 200.0)
+    let shell = ui.FakeShell {}
+    let app = FadeImgTestApp {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut shell, text, fade_img_draw)
+    assert w.slab.shown.fade_images.len() == 1
+    let live = w.slab.shown.fade_images[0]
+    ui.dispatch_with(mut w, mut app, .Set { show_a: false, show_b: false, show_c: false }, fade_img_draw, fade_img_on)
+    let _ = w.step_with(app, mut shell, text, fade_img_draw)
+    assert w.slab.shown.ghost_images_from == 0
+    assert w.slab.shown.fade_images.len() == 1
+    let ghost = w.slab.shown.fade_images[0]
+    assert ghost.stamp == live.stamp
+    let fb = FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    encode_gpu(w.slab.v.decl, w.slab.shown, .Dark, mut fb)
+    assert fb.images.len() == 1
+    assert fb.images[0].image == app.id_a.raw
+    assert !ghost_image_stale(ghost.image, ghost.stamp, [], 0)
+    assert ghost_image_stale(ghost.image, ghost.stamp, [1u64], 0)
+}
+
 test "fade_exit skips ghost images after release, slot reuse, and successful replace" {
     let slot1 = ui.ImageId { raw: 1 }
     let slot2 = ui.ImageId { raw: 2 }
