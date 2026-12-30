@@ -80,6 +80,7 @@ Keep this table current: add a row when a branch is created, and change it when 
 | `tree-sitter-custom-grammars` | `bstb_from_parser_c`, `parser_set_custom_scanner`, `apps/ts-corpus` | pkg + apps | not filed |
 | `perf-heap-live-counter` | `std.perf.heap_live_bytes()`, `heap_live_blocks()` | std only | not filed; upstream #2912 is related |
 | `pure-ui-tests` | `ui.Headless` sessions and `Tape.replay` / `replay_with` for cacheable UI tests | pkg/ui + docs + lint config | #10874, filed 2026-12-28 |
+| `mut-layer-params` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | not filed |
 
 Only on `integration` (found again with the command in the `fork-sync` skill): two tests in `pkg/tree_sitter/growth_tests.blood` that need tree-sitter together with a counter.
 
