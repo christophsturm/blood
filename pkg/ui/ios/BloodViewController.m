@@ -39,6 +39,7 @@ static const double kScrollMaxVelocity = 8000.0;
 @interface BloodSurface : UIView <UITextFieldDelegate>
 @property(nonatomic) uint64_t handle;
 @property(nonatomic) uint64_t field, mirrored;
+@property(nonatomic) uint32_t fieldStamp, mirroredStamp;
 @property(nonatomic, copy) NSString *fieldText;
 @property(nonatomic) NSRange fieldSelection;
 @property(nonatomic) UiMetal *renderer;
@@ -568,6 +569,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && nodes[0].w == 0.0f && nodes[0].h == 0.0f;
     if (editor) {
         s.field = nodes[0].id;
+        s.fieldStamp = nodes[0].pad;
         s.fieldText = nodes[0].value_len ? (span(p, n, nodes[0].value_at, nodes[0].value_len) ?: @"") : @"";
         uint32_t lo = nodes[0].pos_in_set;
         uint32_t hi = nodes[0].set_size >= lo ? nodes[0].set_size : lo;
@@ -1360,7 +1362,7 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
     BOOL switched = _mirrored != _field;
-    if (!switched && _input.markedTextRange) return;
+    if (!switched && _mirroredStamp == _fieldStamp && _input.markedTextRange) return;
     NSString *current = _input.text ?: @"";
     NSRange at = _fieldSelection;
     if (edited && !switched) {
@@ -1374,6 +1376,7 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
     BOOL replaced = switched || ![current isEqualToString:_fieldText];
     if (replaced) _input.text = _fieldText;
     _mirrored = _field;
+    _mirroredStamp = _fieldStamp;
     NSUInteger n = _fieldText.length;
     NSUInteger start = MIN(at.location, n);
     NSUInteger end = MIN(NSMaxRange(at), n);
@@ -1719,9 +1722,25 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
 }
 - (void)edited:(NSNotification *)notification {
     (void)notification;
-    if (_mirroring || !_wantsKeyboard) return;
-    NSData *text = [(_input.text ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
-    [self send:_input.markedTextRange ? UI_EV_PREEDIT : UI_EV_COMMIT mods:0 a:0 b:0 text:text];
+    if (_mirroring || _inFlight || !_wantsKeyboard || !_field || _mirrored != _field ||
+        _mirroredStamp != _fieldStamp) return;
+    NSString *value = _input.text ?: @"";
+    UITextRange *mark = _input.markedTextRange;
+    if (mark) {
+        NSInteger start = [_input offsetFromPosition:_input.beginningOfDocument toPosition:mark.start];
+        NSInteger end = [_input offsetFromPosition:_input.beginningOfDocument toPosition:mark.end];
+        if (start < 0 || end < start || (NSUInteger)end > value.length) return;
+        NSString *marked = [value substringWithRange:NSMakeRange(start, end - start)];
+        NSRange sel = [self selection];
+        NSInteger lo = MAX(0, (NSInteger)sel.location - start);
+        NSInteger hi = MAX(0, (NSInteger)NSMaxRange(sel) - start);
+        [self send:UI_EV_PREEDIT mods:_mirroredStamp a:(int32_t)lo b:(int32_t)hi
+              text:[marked dataUsingEncoding:NSUTF8StringEncoding]];
+        return;
+    }
+    NSData *text = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!text || text.length > INT32_MAX) return;
+    [self send:UI_EV_COMMIT mods:_mirroredStamp a:(int32_t)text.length b:0 text:text];
     [self textFieldDidChangeSelection:_input];
 }
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)replacement {

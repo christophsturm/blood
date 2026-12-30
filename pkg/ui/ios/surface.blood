@@ -177,11 +177,19 @@ priv fn should_blur_on_tap_up<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) ->
         && (!w.eph.focus.is_none() || w.eph.input_focused is .Some(_))
 }
 
-pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+/// Pass the event's UTF-8 payload as text, including an empty final value on deletion.
+pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, text: [u8] = b"") {
     // Native editors own touch selection; keep Shift-click, suppress drag and multi-tap chaining.
     ui.ios_reset_field_select(mut w.eph)
     defer ui.ios_reset_field_select(mut w.eph)
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        if editor_change(mut w, ev, text) is .Some(change) {
+            let id = w.eph.focus
+            let _ = w.edit_field(mut app, id, change)
+        }
+        return
+    }
     if ev.kind == EV_SELECT { select_utf16(mut w, ev.a, ev.b); return }
     // EV_BLUR decodes to Input.Cancel below; clear_held_touch preserves grip while captured/pressed.
     if ev.kind == ui.engine.EV_BLUR {
@@ -218,6 +226,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     }
 }
 
+/// Callback form of route. Forward the same UTF-8 payload from blood_ios_event.
 @inline
 pub fn route_with<A, Msg: std.Clone + std.Storable>(
     mut w: ui.Scene<Msg>,
@@ -225,10 +234,18 @@ pub fn route_with<A, Msg: std.Clone + std.Storable>(
     ev: ui.engine.HostEvent,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
+    text: [u8] = b"",
 ) {
     ui.ios_reset_field_select(mut w.eph)
     defer ui.ios_reset_field_select(mut w.eph)
     if !ui.engine.route_event_tick_with(ev, mut w, mut app, draw, on) { return }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        if editor_change(mut w, ev, text) is .Some(change) {
+            let id = w.eph.focus
+            let _ = w.edit_field_with(mut app, id, change, draw, on)
+        }
+        return
+    }
     if ev.kind == EV_SELECT { select_utf16(mut w, ev.a, ev.b); return }
     // EV_BLUR decodes to Input.Cancel below; clear_held_touch preserves grip while captured/pressed.
     if ev.kind == ui.engine.EV_BLUR {
@@ -305,6 +322,53 @@ priv fn select_utf16<Msg>(mut w: ui.Scene<Msg>, anchor_u16: i32, caret_u16: i32)
     }
 }
 
+// The editor-only node carries a cookie for the focused owner's incarnation
+// and text revision. UIKit returns it in mods for each edit of that snapshot.
+priv fn editor_stamp<Msg>(w: ui.Scene<Msg>, f: ui.engine.FieldBinding) -> u32 {
+    f.id.index(ui.engine.field_owner(w, f.id).gen).index(f.text_rev).bits.to_u32() | 1u32
+}
+
+// Prefer the selected range when text repeats. Corrections can extend beyond
+// it, so expand the range to include all changed bytes and whole old clusters.
+priv fn replacement(old: [u8], next: [u8], sel: ui.doc.Selection) -> ui.doc.Selection {
+    let lo = 0u64
+    let limit = std.num.min<u64>(old.len, next.len)
+    while lo < limit && lo < sel.start() && old[lo] == next[lo] { lo += 1 }
+    lo = ui.edit_snap(old, 0, old.len, lo)
+    let tail = 0u64
+    while tail < limit - lo && old.len - tail > sel.end()
+        && old[old.len - tail - 1] == next[next.len - tail - 1] { tail += 1 }
+    let end = old.len - tail
+    let snap = ui.edit_snap(old, 0, old.len, end)
+    if snap < end { end = ui.next_utf8_cluster(old, snap, old.len) }
+    ui.doc.Selection { anchor: lo, caret: end }
+}
+
+priv fn editor_change<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8]) -> Option<ui.FieldChange> {
+    let .Some((f, at, len)) = editor(w) else { return .None }
+    let .Some(route) = w.field_route(f.id) else { return .None }
+    if route.text_rev != f.text_rev || ev.mods != editor_stamp(w, f) { return .None }
+    if ev.kind == ui.engine.EV_PREEDIT {
+        let start = byte_at(text, 0, text.len, ev.a).to_u32()
+        let end = byte_at(text, 0, text.len, ev.b).to_u32()
+        let marked = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return .None }
+        if ui.engine.field_preedit(mut w, marked, start, end) { w.pending = w.pending.join(.Paint) }
+        return .None
+    }
+    // A nonempty payload accidentally omitted by the caller must never delete text.
+    if ev.a < 0 || ev.a.to_u64() != text.len { return .None }
+    let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    let old = bytes[at.to_u64()..at.to_u64() + len.to_u64()]
+    if w.eph.clear_preedit() { w.pending = w.pending.join(.Paint) }
+    if std.bytes.eq(old, text) { return .None }
+    let sel = replacement(old, text, ui.engine.input_selection(w, f.id, f))
+    let insert = std.text.from_utf8_slice(text[sel.start()..text.len - (old.len - sel.end())]) catch { std.Malformed { .. } => return .None }
+    .Some(ui.FieldChange {
+        operation: if insert.len == 0 { .Backspace } else { .Commit }
+        selection: sel, text: move insert, time_ns: ev.t_ns, basis: .Some(f.text_rev)
+    })
+}
+
 /// Sends the focused single-line field's current UTF-8 text and UTF-16 selection
 /// to UIKit as a lone zero-area `TextField` node after `visible()`, even when the
 /// field has an empty label or is scrolled out of view.
@@ -320,7 +384,7 @@ priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } 
         id: f.id.bits, parent: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0
         label_at: 0, label_len: 0, value_at: at, value_len: len
         pos_in_set: u16_lo, set_size: u16_hi
-        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: 0, pad: 0
+        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: 0, pad: editor_stamp(w, f)
     }]
     let removed: [u64; 0] = []
     let _ = ui.WindowHost.a11y_update(handle, node, removed, bytes, f.id.bits, 0)
