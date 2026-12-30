@@ -151,6 +151,19 @@ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, uint64_t
 
 uint64_t blood_ui_toggle_fullscreen(uint64_t h) { (void)h; return 0; }
 
+uint64_t blood_ui_image(uint64_t h, uint64_t image, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t height) {
+    UiMetal *renderer = surface(h).renderer;
+    if (!renderer || (image | w | height) > UINT32_MAX) return 0;
+    return ui_metal_upload_image(renderer, (uint32_t)image, rgba, len, (uint32_t)w, (uint32_t)height);
+}
+
+uint64_t blood_ui_image_release(uint64_t h, uint64_t image) {
+    UiMetal *renderer = surface(h).renderer;
+    if (!renderer || !image || image > UI_MAX_IMAGES) return 0;
+    ui_metal_release_image(renderer, (uint32_t)image);
+    return 1;
+}
+
 uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, const TriInst *tri, uint64_t nt,
     const IconRun *icons, uint64_t ni, const TextRun *runs, uint64_t nr, const uint8_t *bytes, uint64_t nb,
     const StrokeInst *lines, uint64_t nl, const ImageInst *images, uint64_t nm, const ClipRect *clips, uint64_t nc,
@@ -158,10 +171,9 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
     BloodSurface *s = surface(h);
     // Accept known PresentArgs.flags bits: active (0x1), frame kind (0x6), offscreen (0x8), sync tx (0x10).
     const uint64_t known_flags = 1uLL | 6uLL | (uint64_t)UI_PRESENT_OFFSCREEN | (uint64_t)UI_PRESENT_SYNC_TX;
-    if (!s || (flags & ~known_flags) != 0uLL || sidebar || (nq | nt | ni | nr | nl | nc) > UINT32_MAX) return 0;
+    if (!s || (flags & ~known_flags) != 0uLL || sidebar || (nq | nt | ni | nr | nl | nm | nc) > UINT32_MAX) return 0;
     bool offscreen = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
     bool sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0uLL) && [NSThread isMainThread];
-    if (nm) NSLog(@"Blood iOS: image uploads unavailable");
     // Extend a solid root behind the safe area, using the same linear sRGB as Metal.
     if (!offscreen && nq && q[0].fill[3] == 1 &&
         s.size.width > 0 && s.size.height > 0 &&
