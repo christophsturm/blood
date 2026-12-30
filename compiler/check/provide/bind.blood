@@ -111,7 +111,7 @@ priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target
             if !s.b.is_dead() {
                 v_at(mut s, arg.value.id.to_u32())
                 let mut_site = s.b.next_use(place, blood.cfg.Use.Mut)
-                let _ = s.b.emit(blood.cfg.Op.SpliceMut { site: mut_site })?
+                let _ = s.b.emit(blood.cfg.Op.SpliceMut { site: mut_site, whole: true })?
             }
             let id = new_local(mut s, pty, blood.Binder.Mut)
             s.b.alias_local(blood.Ordinal.of(id.to_u64()), place)

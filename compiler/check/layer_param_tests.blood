@@ -1023,4 +1023,50 @@ pub layer LogCounter(mut log: Log): Counter {
     assert lsb_link_status(std_files, ok_for_mut, "app.entry") == "ok"
     assert lsb_run_verified(std_files, ok_for_mut, "app.entry", 500000)? == 23u64
     assert lsb_link_status(std_files, ok_view_dead, "app.entry") == "ok"
+
+    // Delayed lowering (open-typed tails through `flow_value`, open-generic struct updates,
+    // open `if` branches, and deferred dot-method closures) still enforces the source-access lock.
+    let delayed_base = """
+${state_base}
+pub struct Box<T> { pub v: T, pub tag: u64 }
+pub layer BoxCounter(mut b: Box<u64>): Counter {
+    fn inc(d: u64) -> u64 { b.v += d; b.v }
+    fn fail_after(d: u64) -> u64 fails { Boom } { b.v += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { b.v += 1u64; f() }
+}
+pub fn id_val<T>(move x: T) -> T { x }
+pub fn Box.apply<T>(b: Box<T>, f: (T) -> u64) -> u64 { f(b.v) }
+"""
+    let bad_open_update = "${delayed_base}\npub fn bad() -> u64 { let b = Box { v: 10u64, tag: 4u64 }; let out = provide { BoxCounter(mut b) } { let _ = Counter.inc(1u64); Box { tag: 0u64, ..b } }; out.v }\n"
+    let bad_open_tail = "${delayed_base}\npub fn bad() -> u64 { let b = Box { v: 10u64, tag: 4u64 }; let out = id_val(provide { BoxCounter(mut b) } { let _ = Counter.inc(1u64); b }); out.v }\n"
+    let bad_open_if = "${delayed_base}\npub fn bad(flag: bool) -> u64 { let s = State { n: 10u64, tag: 4u64 }; let out = id_val(provide { StateCounter(mut s) } { let _ = Counter.inc(1u64); if flag { State { tag: 1u64, ..s } } else { State { n: 0u64, tag: 2u64 } } }); out.n }\n"
+    let bad_deferred_dot = "${delayed_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let holder = Box { v: 1u64, tag: 0u64 }; provide { StateCounter(mut s) } { holder.apply(|x| { let copy = State { tag: x, ..s }; copy.n }) } }\n"
+    assert lsb_link_status(std_files, bad_open_update, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_open_tail, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_open_if, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_deferred_dot, "app.bad") == "rej:layer_captures_borrow:app.bad"
+
+    // Ordinary `@inline` functions keep Blood's field-sensitive exclusivity (matching non-inline calls),
+    // whereas `provide { L(mut p) }` enforces whole-place exclusivity at entry.
+    let inline_base = """
+${base}
+pub struct Pair { pub a: u64, pub b: u64 }
+pub layer PairCounter(mut p: Pair): Counter {
+    fn inc(d: u64) -> u64 { p.a += d; p.a }
+    fn fail_after(d: u64) -> u64 fails { Boom } { p.a += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { p.a += 1u64; f() }
+}
+@inline pub fn bump_a(mut p: Pair, f: () -> ()) { p.a += 1u64; f() }
+@inline pub fn noop_mut(mut x: u64, f: () -> ()) { f() }
+"""
+    let ok_inline_disjoint = "${inline_base}\npub fn entry() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let bv: view u64 = p.b; bump_a(mut p) { () }; bv + p.a }\n"
+    let ok_inline_noop = "${inline_base}\npub fn entry() -> u64 { let n = 10u64; let alias: view u64 = n; noop_mut(mut n) { () }; alias + 1u64 }\n"
+    let bad_inline_overlap = "${inline_base}\npub fn bad() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let av: view u64 = p.a; bump_a(mut p) { () }; av + p.a }\n"
+    let bad_provide_disjoint_view = "${inline_base}\npub fn bad() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let bv: view u64 = p.b; provide { PairCounter(mut p) } { Counter.inc(1u64) + bv } }\n"
+    assert lsb_link_status(std_files, ok_inline_disjoint, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_inline_disjoint, "app.entry", 500000)? == 4u64
+    assert lsb_link_status(std_files, ok_inline_noop, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_inline_noop, "app.entry", 500000)? == 11u64
+    assert lsb_link_status(std_files, bad_inline_overlap, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_provide_disjoint_view, "app.bad") == "rej:live_view:app.bad"
 }

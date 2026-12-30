@@ -350,27 +350,35 @@ pub fn CfgBuilder.read_as(mut b: CfgBuilder, place: blood.cfg.PlaceId, how: bloo
     let _ = b.emit(blood.cfg.Op.Read { dst, site })?
     dst
 }
+/// Records a `LayerCapturesBorrow` violation if `local` (directly or through a local alias)
+/// refers to a root local currently exclusively borrowed by an active `provide { L(mut x) }`
+/// frame without going through that frame's authorized layer-state alias.
+pub fn CfgBuilder.check_mut_lock(mut b: CfgBuilder, local: blood.LocalId, at: blood.Site) {
+    if b.mut_locks.len() == 0 { return }
+    let l = blood.Ordinal.index(local).to_u32()
+    let resolved_root = match b.alias_of(local) {
+        Option.Some(place) => match b.g.place_view(place).root {
+            blood.cfg.Root.Local { local: rl } => blood.Ordinal.index(rl).to_u32()
+            _ => l
+        }
+        Option.None => l
+    }
+    for lock in b.mut_locks {
+        if lock.root_local == resolved_root && l != lock.allowed_alias {
+            b.mut_lock_violations.push(at)
+            break
+        }
+    }
+}
+
 pub fn CfgBuilder.local(mut b: CfgBuilder, local: blood.LocalId) -> blood.cfg.PlaceId fails { blood.Unsupported } {
     if blood.Ordinal.index(local) >= b.g.locals.rows.len() { fail emit_malformed() }
     if b.mut_locks.len() != 0 {
-        let l = blood.Ordinal.index(local).to_u32()
-        let resolved_root = match b.alias_of(local) {
-            Option.Some(place) => match b.g.place_view(place).root {
-                blood.cfg.Root.Local { local: rl } => blood.Ordinal.index(rl).to_u32()
-                _ => l
-            }
-            Option.None => l
+        let at = match b.span {
+            Option.Some(id) => blood.Site.Expr { id }
+            Option.None => b.mut_locks[0].at
         }
-        for lock in b.mut_locks {
-            if lock.root_local == resolved_root && l != lock.allowed_alias {
-                let at = match b.span {
-                    Option.Some(id) => blood.Site.Expr { id }
-                    Option.None => lock.at
-                }
-                b.mut_lock_violations.push(at)
-                break
-            }
-        }
+        b.check_mut_lock(local, at)
     }
     match b.alias_of(local) { Option.Some(place) => place, Option.None => b.root(blood.cfg.Root.Local { local }, b.g.local_of(local).ty) }
 }

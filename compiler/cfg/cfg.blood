@@ -117,9 +117,13 @@ pub enum Op {
     /// place; the ownership pass reads it as the point a view of one of `locals` may no longer be
     /// held (`blood.Code.ViewEscapes`), since the storage it reads is freed at this scope's exit.
     ScopeEnd { @blood.cfg.MapIds(scope: true) locals: Vec<blood.LocalId> }
-    /// A spliced call or exclusive `for` turn still borrows this place at activation, even if its
-    /// body never reads it. Like ScopeEnd this is an ownership marker with no runtime instruction.
-    SpliceMut { site: UseId }
+    /// A spliced call, exclusive `for` turn, or `provide { L(mut x) }` frame borrows this place at
+    /// activation, even if its body never reads it. When `whole` is false (spliced `@inline` call
+    /// or `for mut`), activation checks only the place's borrowed handle while the body's writes
+    /// check disjoint fields. When `whole` is true (`provide { L(mut x) }`), activation requires
+    /// whole-place exclusivity across the entire borrowed place. Like ScopeEnd this is an
+    /// ownership marker with no runtime instruction.
+    SpliceMut { site: UseId, whole: bool = false }
 }
 
 /// The closure row named by `op`, whether created as a value (`Op.Closure`) or attached as a
