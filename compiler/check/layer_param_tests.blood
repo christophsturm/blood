@@ -968,4 +968,59 @@ pub fn bad() -> u64 { 0u64 }
     assert lsb_link_status(std_files, bad_double, "app.bad") == "rej:layer_captures_borrow:app.bad"
     assert lsb_link_status(std_files, bad_reenter, "app.bad").starts_with("rej:")
     assert lsb_link_status(std_files, bad_shareable, "app.BadShared") == "rej:layer_service_mismatch:app.BadShared"
+
+    // Struct updates (Copy, heap-owned move, full override, and inside defer) and pattern matches
+    // cannot bypass exclusive borrowing of `mut` layer state.
+    let state_base = """
+${base}
+pub struct State { pub n: u64, pub tag: u64 }
+pub struct Log { pub total: u64, pub tag: str }
+pub layer StateCounter(mut s: State): Counter {
+    fn inc(d: u64) -> u64 { s.n += d; s.n }
+    fn fail_after(d: u64) -> u64 fails { Boom } { s.n += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { s.n += 1u64; f() }
+}
+pub layer LogCounter(mut log: Log): Counter {
+    fn inc(d: u64) -> u64 { log.total += d; log.total }
+    fn fail_after(d: u64) -> u64 fails { Boom } { log.total += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { log.total += 1u64; f() }
+}
+"""
+    let bad_update = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { let _ = Counter.inc(1u64); let copy = State { tag: 0u64, ..s }; copy.n } }\n"
+    let bad_update_defer = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { defer { let _ = State { tag: 0u64, ..s } }; Counter.inc(1u64) } }\n"
+    let bad_update_move = "${state_base}\npub fn bad() -> u64 { let log = Log { total: 10u64, tag: \"heap-owned-string-over-23-bytes\" }\n provide { LogCounter(mut log) } { let moved = Log { total: 0u64, ..log }; moved.tag.len } }\n"
+    let bad_update_all = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { let copy = State { n: 1u64, tag: 2u64, ..s }; copy.n } }\n"
+    let bad_match = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { match s { State { n, .. } => n } } }\n"
+    assert lsb_link_status(std_files, bad_update, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_defer, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_move, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_all, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_match, "app.bad") == "rej:layer_captures_borrow:app.bad"
+
+    // Pre-existing views (scalars, fields, transitive views, slices, mut params, and view-base updates)
+    // cannot survive entry into `provide`, even before the first op call or when zero ops are called;
+    // a view whose last use precedes `provide` stands.
+    let bad_view_before_call = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; provide { LocalCounter(mut n) } { let before = alias + 1u64; Counter.inc(1u64) + before } }\n"
+    let bad_view_no_call = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; provide { LocalCounter(mut n) } { alias + 1u64 } }\n"
+    let bad_view_after = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; let _ = provide { LocalCounter(mut n) } { 0u64 }; alias + 1u64 }\n"
+    let bad_field_view = "${state_base}\npub fn bad() -> u64 { let log = Log { total: 10u64, tag: \"heap-owned-string-over-23-bytes\" }; let f: view str = log.tag; provide { LogCounter(mut log) } { f.len } }\n"
+    let bad_trans_view = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let r: view State = s; let f: view u64 = r.n; provide { StateCounter(mut s) } { f } }\n"
+    let bad_param_view = "${state_base}\npub fn bad(mut s: State) -> u64 { let a: view u64 = s.n; provide { StateCounter(mut s) } { a } }\n"
+    let bad_field_mut_view = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let a: view State = s; provide { LocalCounter(mut s.n) } { a.n } }\n"
+    let bad_update_closure = "${state_base}\nfn call_it(f: () -> u64) -> u64 { f() }\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; provide { StateCounter(mut s) } { call_it() { let copy = State { tag: 0u64, ..s }; copy.n } } }\n"
+    let bad_for_mut = "${base}\npub fn bad() -> u64 { let xs: [u64; 2] = [1u64, 2u64]; for elem in mut xs { provide { LocalCounter(mut elem) } { elem = 9u64 } }; xs[0] }\n"
+    let ok_for_mut = "${base}\npub fn entry() -> u64 { let xs: [u64; 2] = [1u64, 2u64]; for elem in mut xs { let _ = provide { LocalCounter(mut elem) } { Counter.inc(10u64) } }; xs[0] + xs[1] }\n"
+    let ok_view_dead = "${base}\npub fn entry() -> u64 { let n = 10u64; let alias: view u64 = n; let pre = alias + 1u64; let res = provide { LocalCounter(mut n) } { Counter.inc(1u64) }; pre + res }\n"
+    assert lsb_link_status(std_files, bad_view_before_call, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_view_no_call, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_view_after, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_field_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_trans_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_param_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_field_mut_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_update_closure, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_for_mut, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, ok_for_mut, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_for_mut, "app.entry", 500000)? == 23u64
+    assert lsb_link_status(std_files, ok_view_dead, "app.entry") == "ok"
 }
