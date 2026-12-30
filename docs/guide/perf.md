@@ -17,7 +17,7 @@ Measure first: same machine, one change, old and new runs interleaved.
 
 `blood profile` checks stdout. If it varies, use `--no-checksum`.
 
-Use `std.perf.now_ns()` and per-thread `heap_allocs()`, `heap_bytes()`, `steps_spent()` and `buffer_copies()`. `x.black_box()` keeps a number or `bool` live.
+Compare `std.perf.count_steps() { ... }` on two inputs. `x.black_box()` keeps a scalar live. Raw counters include `now_ns()`, `heap_allocs()`, `heap_bytes()`, `steps_spent()` and `buffer_copies()`.
 
 ## Benchmarks
 
@@ -36,7 +36,7 @@ pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
 - Release builds keep overflow checks. Compare with a rival that does too (`rustc -O -C overflow-checks=yes`) for the same CPU.
 - Try `blood build` with `--lto thin` (Linux targets need `ld.lld`), `--opt 3`, or `--pgo generate`, merge `.profraw` with a matching host `llvm-profdata` (not shipped; `xcrun llvm-profdata` for Apple Clang; `BLOOD_LLVM_BIN` for `profile --profdata`), then `--pgo use=merged.profdata`. Re-profile after changes.
 - `BLOOD_THREADS` (`1..=4096`; `0`, invalid or `>4096` fall back to CPUs) sets `PoolTasks` width up to `Tasks.carrier_limit()`, `BLOOD_JOBS` compiler workers. `BLOOD_OBJ_CACHE=0` turns off the object cache.
-- When you build for your own system, `BLOOD_CPU` picks the CPU: `native` for this machine, `generic` for any, or a name Clang knows, such as `apple-m4`. The default is `x86-64-v3` (needs AVX2) on x86-64 and `apple-m1` on Apple silicon Macs.
+- For host builds, set `BLOOD_CPU` to `native`, `generic` or a Clang CPU name such as `apple-m4`. Defaults are `x86-64-v3` (needs AVX2) on x86-64 and `apple-m1` on Apple silicon Macs.
 - To check hot-path allocations, warm up, then verify `heap_allocs()` and `buffer_copies()` stay flat (per worker in parallel code).
 
 ## Budgets and overflow

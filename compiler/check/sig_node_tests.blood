@@ -133,6 +133,7 @@ test "every stdlib shape of a math, runtime, atomic or vector intrinsic binding 
         "fn q1c() -> u64 = @intrinsic(\"buffer_copies\")",
         "fn q1d() -> u64 = @intrinsic(\"steps\")",
         "fn q1e() -> u64 = @intrinsic(\"steps_spent\")",
+        "fn q1f() -> u64 = @intrinsic(\"budget_steps\")",
         "fn q2() -> bool = @intrinsic(\"target_linux\")",
         "fn q3(x: u8) -> i32 = @intrinsic(\"cast\")",
         "fn q4(x: f32) -> f16 = @intrinsic(\"cast\")",

@@ -10,7 +10,7 @@ priv const VM_SLOT_BOOL: u8 = 2
 priv const VM_SLOT_BITS: u8 = 3
 
 @inline
-priv fn eval_perf_tag<C: EvalDeadline>(tag: u64, clk: EvalClock, h: Heap, deadline: C) -> u64 fails { Gap } {
+priv fn eval_perf_tag<C: EvalDeadline>(tag: u64, clk: EvalClock, h: Heap, deadline: C, budget: Option<compiler.BirBudget> = .None) -> u64 fails { Gap } {
     match tag {
         BC_PERF_HEAP_ALLOCS => clk.allocs
         BC_PERF_NOW_NS => {
@@ -20,6 +20,14 @@ priv fn eval_perf_tag<C: EvalDeadline>(tag: u64, clk: EvalClock, h: Heap, deadli
         BC_PERF_HEAP_BYTES => fail Gap { what: "std.perf.heap_bytes requires native slab allocator" }
         BC_PERF_BUFFER_COPIES => heap_copies_total(h)
         BC_PERF_STEPS => clk.steps
+        BC_PERF_BUDGET_STEPS => {
+            // The innermost pool owns this frame's allowance. Include charges pending
+            // since the last flush even when another pool sets the tighter limit.
+            if budget is .Some(b) && b.max_steps is .Some(limit) && limit < NO_LIMIT && clk.step_chain.len() > 0 {
+                let pool = clk.step_chain[clk.step_chain.len() - 1].to_u64()
+                limit - clk.step_pools[pool] + (clk.step_synced - clk.left)
+            } else { fail Gap { what: "missing step budget" } }
+        }
         _ => fail Gap { what: "unknown perf counter tag $tag" }
     }
 }
@@ -817,7 +825,7 @@ priv fn vm_run_fn<C: EvalDeadline>(m: compiler.BirModule, fn_: compiler.BirFunct
                 }
                 if clk.left != NO_LIMIT { clk.left -= 1 }
                 let dst = (word >> 16) & BC_FIELD
-                let val = try { eval_perf_tag((word >> 8) & 255, clk, h, deadline)? } catch {
+                let val = try { eval_perf_tag((word >> 8) & 255, clk, h, deadline, fn_.budget)? } catch {
                     Gap { what } => {
                         vm_fast_fail_sync(mut f, mut pc, bb, ip + 1, clk.steps, sw, sk, sdirty)
                         fail Gap { what }
@@ -855,7 +863,7 @@ priv fn vm_run_fn<C: EvalDeadline>(m: compiler.BirModule, fn_: compiler.BirFunct
         if op is .PerfCounter { dst, counter } {
             try {
                 eval_tick(mut clk, mut f)?
-                let val = eval_perf_tag(bc_perf_tag(counter), clk, h, deadline)?
+                let val = eval_perf_tag(bc_perf_tag(counter), clk, h, deadline, fn_.budget)?
                 eval_set(mut f, dst, move .Bits(val))?
             } catch {
                 Trap { kind, func, steps, site, detail } => fail Trap { kind, func, steps, site: eval_site(site, func, f, origin), detail }, Gap { what } => fail Gap { what }

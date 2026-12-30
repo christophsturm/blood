@@ -437,7 +437,7 @@ pub enum BirCarryOp { Add, Sub }
 @derive(bind.Pack, Copy)
 pub enum BirFailStep { Raise, Propagate }
 @derive(bind.Pack, Copy)
-pub enum PerfCounter { HeapAllocs, NowNs, HeapBytes, BufferCopies, Steps, StepsSpent }
+pub enum PerfCounter { HeapAllocs, NowNs, HeapBytes, BufferCopies, Steps, StepsSpent, BudgetSteps }
 @derive(bind.Pack, Copy)
 pub enum HostIoOp { FsRead, FsReadText, FsWrite, FsList, FsStat, FsRemove, FsRename, FsMkdir, FsReadlink, ProcessRun }
 @derive(Eq, Copy)

@@ -17,7 +17,7 @@ test "Cfg.validate rejects missing and extra call conventions" {
 
 test "IntrinsicId bind.Pack matches blood.intrinsics.ROWS historical wire bytes 1:1 and rejects invalid inputs without runtime allocation" {
     let n = blood.intrinsics.ROWS.len
-    assert n == 183
+    assert n == 184
     assert blood.intrinsics.from_ordinal(n) is .None
 
     let all_wire: buf<u8> = std.buf.new<u8>()
@@ -44,11 +44,11 @@ test "IntrinsicId bind.Pack matches blood.intrinsics.ROWS historical wire bytes 
         assert got == want
     }
 
-    assert all_wire.len() == 238
+    assert all_wire.len() == 240
     let tb = std.bytes.Bytes.new()
     tb.push_str(transcript)
     let digest = std.hash.blake3_derive_key("b2.test.intrinsic-wire-order.v1", tb.view_of())
-    let want_hex = "c4a71684af5dc5c2c2c0374b3929771d5421c3f592e112ee8c43c22a3792e271"
+    let want_hex = "736a382fc4a771a7cd1a36b67160b639002b959b44aeb7aea3ab75e110ca3e53"
     assert std.enc.hex_32(digest) == want_hex
 
     // Zero runtime heap allocations or buffer copies across a full stream decode.

@@ -335,15 +335,15 @@ priv fn rt_host_need_bits() -> u64 {
 priv const RT_HOST_NEED_BITS: u64 = rt_host_need_bits()
 
 /// Whether one op reads the run rather than the program's own memory: `MonotonicNs`, `WallNs`,
-/// every `PerfCounter` (`std.perf`'s allocator counts, copied bytes, VM steps and clock all answer
-/// `deterministic: false` in the intrinsics registry, though `rt_op_bits` names a helper only for
-/// the clock), `BufPushWithinCap` (its `Ok`/`Err` depends on host allocator capacity slack
+/// raw `PerfCounter` readings (the frame's own step charge is local),
+/// `BufPushWithinCap` (its `Ok`/`Err` depends on host allocator capacity slack
 /// and `BLOOD_RT_GUARD` settings), both volatile device accesses (a register answers, and is
 /// changed, outside the program), and `Fork` (task-box lifecycle and cross-thread publication).
 /// These are the ops the emitter rewrites into calls, counters and device accesses no unit ref
 /// names.
 pub fn rt_op_reads_host(op: compiler.BirOp) -> bool {
     match op {
+        .PerfCounter { counter: .BudgetSteps, .. } => false,
         .PerfCounter | .BufPushWithinCap
         | .VolatileLoad | .VolatileStore | .Fork => true,
         _ => (rt_op_bits(op) & RT_HOST_NEED_BITS) != 0u64,
