@@ -951,6 +951,37 @@ test "evidence walk memoizes zero-view diamond DAGs and shallow trees allocate n
     assert lbb_fwd_rejects(sigs, evs, call, e_extra)
 }
 
+test "forwarding keeps a shared dependency located before the selected wrapper" {
+    let sigs = lbb_ev_sigs()
+    let unit: blood.TyId = blood.Ordinal.of(0)
+    sigs.sigs[2] = blood.Sig {
+        hash: blood.zero_hash(), types: blood.Types { nodes: [blood.TyNode.Unit] }, generics: [],
+        node: .Layer {
+            services: [], self_ty: .None, needs: [],
+            params: [blood.SigParam { ty: unit, binder: .Mut }],
+            state: [
+                blood.SigStateField { name: "param 0", ty: unit },
+                blood.SigStateField { name: blood.LAYER_ACTIVE_GUARD_NAME, ty: unit },
+            ],
+        },
+    }
+    let shared: blood.EvidenceId = blood.Ordinal.of(0)
+    let wrapper: blood.EvidenceId = blood.Ordinal.of(1)
+    let root: blood.EvidenceId = blood.Ordinal.of(2)
+    let evs: Vec<blood.Evidence> = [
+        lbb_ev_impl(2, move []), lbb_ev_impl(1, move [shared]), lbb_ev_impl(4, move [shared, wrapper]),
+    ]
+    let .Some(target) = select_method(sigs, evs, root, 0, 0) else { assert false; return }
+    assert target.receiver == wrapper
+    let projected = forward_call(sigs, evs, lbb_ev_call(root, 4), target)?
+    let .Call { args, .. } = projected else { assert false; return }
+    // Written argument, wrapper view, and the shared state and guard from the first branch.
+    assert args.len() == 4
+    for (i, expected) in [(0u64, 0u64), (1u64, 4u64), (2u64, 2u64), (3u64, 3u64)] {
+        assert args[i] is .Temp { temp } && blood.Ordinal.index(temp) == expected
+    }
+}
+
 test "evidence walk handles mixed stateful and zero-view diamonds" {
     let sigs = lbb_ev_sigs()
     let evs: Vec<blood.Evidence> = [lbb_ev_impl(2, move [])]

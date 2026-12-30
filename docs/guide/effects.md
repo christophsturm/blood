@@ -10,7 +10,7 @@
 
 ## Services and provide
 
-Roots (`main`, tests) wire `provide { L } { .. }`, and `main` leaves what it provides itself out of its `needs`. Helpers need authority for host services (`service_wiring`).
+`main` and tests wire `provide { L } { .. }`. Omit provided services from `main`'s `needs`. Helpers need host authority (`service_wiring`).
 
 ```blood
 test "clock" {
@@ -19,11 +19,12 @@ test "clock" {
 ```
 
 - `provide` sorts deps and drops layers LIFO. Wrappers (`layer S.Wrap: S needs { S }`)
-  stack left to right above the base, wherever it appears. In `provide { S.Live, S.Auth, S.Log }`, `S.Log` is innermost.
+  stack left to right above the base, innermost last.
 - Any package can implement a service. Name a layer, pin `S = L` or group layers
   with `layer B = { A, C }`. `provide { std.sys.Host }` is lazy and roots-only.
 - `layer L(mut x: T): S` in `provide { L(mut x) } { ... }` borrows all of `x` through teardown.
-  Changes survive failure. No worker capture or re-entry.
+  Changes survive failure. No worker capture or re-entry. Direct and nested needs
+  share one frame per mutable provider.
 - Layers also take `view`/`move`, bind `let` and declare `fails`. Ops may narrow failures.
   Each `defer`/`errdefer` is one direct non-generic call without nested args. `errdefer` cannot fail.
 

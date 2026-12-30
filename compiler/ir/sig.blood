@@ -673,6 +673,7 @@ pub fn layer_state_param_index(f: SigStateField) -> Option<u64> {
     Option.Some(idx)
 }
 
+/// How many leading entries of `SigNode.Layer.state` are retained constructor parameters.
 pub fn layer_state_param_count(state: Vec<SigStateField>) -> u64 {
     let count: u64 = 0
     for f in state {

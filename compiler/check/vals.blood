@@ -59,7 +59,7 @@ pub struct Val { shape: VShape, ty: blood.TyId, origin: u32, info: VInfo = VInfo
 /// the call itself (after later arguments evaluate), when its CFG place is a stable direct local
 /// place (Rule 7 Option L1b).
 @derive(Copy)
-pub struct CArg { value: u32, access: blood.Binder, gap: Option<(blood.cfg.BlockId, blood.cfg.BlockId)> = Option.None, mark: u64 = 0, block: u64 = 0, priv defer_mut: bool = false }
+pub struct CArg { value: u32, access: blood.Binder, gap: Option<(blood.cfg.BlockId, blood.cfg.BlockId)> = Option.None, mark: u64 = 0, block: u64 = 0, priv defer_mut: bool = false, priv layer_state: bool = false }
 
 /// Where an argument list starts: the graph's size before its first argument's code.
 @derive(Copy)

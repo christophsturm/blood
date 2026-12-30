@@ -466,7 +466,7 @@ priv fn provide_plan(env: Env, entry: Provided, call_opt: Option<std.meta.Expr>,
             for param in 0..params.len() { plan.steps.push(ProvideStep.BindParam { owner, param, call }) }
             Option.Some(callee)
         } else { Option.None }
-        let pcount = layer_state_param_count(state)
+        let pcount = blood.layer_state_param_count(state)
         let lets = blood.layer_state_let_count(state)
         for lk in 0..(lets + 1) {
             for c in cleanups {

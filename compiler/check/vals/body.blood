@@ -126,25 +126,21 @@ pub enum BodyAmbient { Inherit, Scoped, Parallel, Isolated, PlainFn }
 /// captures nothing. A lifted closure inherits no place: it names the element through the capture
 /// its parent's `Op.Closure` makes of `local(x)`.
 priv fn v_alias_import(mut s: State, mut body: CfgBuilder) {
-    v_alias_marks(s, mut body)
     let origin = s.cur
     for (l, place) in s.b.aliases { body.defer_alias(blood.Ordinal.of(l.to_u64()), origin, place) }
     for (l, at, place) in s.b.pending { body.defer_alias(blood.Ordinal.of(l.to_u64()), at, place) }
-}
-
-/// A lifted closure reaches an element through the capture its parent's `Op.Closure` makes of
-/// `local(x)`, so it inherits no place of its own; it still knows `x` names an element, which is
-/// what makes `move x` inside it `move_from_index` rather than a move of a local holding a borrow.
-priv fn v_alias_mark(mut s: State, mut body: CfgBuilder) {
-    v_alias_marks(s, mut body)
 }
 
 /// What a detached body inherits of which of its parent's locals name elements, whether it resolves
 /// the place (a spliced body) or reaches it through a capture (a lifted one): the parent's own
 /// marks, and every alias of the parent that names an element of a buffer.
 priv fn v_alias_marks(s: State, mut body: CfgBuilder) {
-    for l in s.b.element_locals { body.mark_element(blood.Ordinal.of(l.to_u64())) }
-    for (l, place) in s.b.aliases { if s.b.element_place(place) { body.mark_element(blood.Ordinal.of(l.to_u64())) } }
+    body.element_locals = s.b.element_locals.clone()
+    for (l, place) in s.b.aliases {
+        if s.b.element_place(place) && !body.names_element(blood.Ordinal.of(l.to_u64())) {
+            body.element_locals.push((l, s.b.borrow_root(l)))
+        }
+    }
 }
 
 pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32>, ty: blood.TyId, kind: BodyKind, ambient: BodyAmbient, origin: std.meta.Expr) -> u32 fails { blood.Unsupported } {
@@ -177,7 +173,8 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
     } else {
         child.nested = true
     }
-    if kind is BodyKind.Lifted { v_alias_mark(mut s, mut child) } else { v_alias_import(mut s, mut child) }
+    v_alias_marks(s, mut child)
+    if !(kind is BodyKind.Lifted) { v_alias_import(mut s, mut child) }
     if s.b.mut_locks.len() != 0 { child.mut_locks = s.b.mut_locks.clone() }
     if !eff_no_ambient {
         child.g.header.needs = s.b.g.header.needs.clone()

@@ -113,7 +113,7 @@ pub fn blood_needs(env: Env, owner: blood.SlotPath, needs: Vec<blood.SlotPath>, 
     out
 }
 
-pub const LAYER_STATE_FIX: str = "a layer cannot capture a `mut` parameter: pass values by `view` (read-only) or `move` (owned by the layer), write a trait whose ops take `mut` explicitly, or hold mutable layer state in a `Mutex<T>` or `Atomic<T>`"
+pub const LAYER_STATE_FIX: str = "put `mut` on a layer constructor argument inside the wiring: write `provide { L(mut state) } { ... }`"
 
 pub fn layer_state_key(provider_index: u64, field_index: u64) -> str { "@ls:$provider_index:$field_index" }
 
@@ -147,7 +147,7 @@ priv fn collect_evidence_state_sig(env: Env, sig: blood.Sig, mut s: State, r: Re
             args.push(CArg { value: p, access: blood.Binder.Mut })
         } else {
             let read = scalar_read(mut s, lid, origin)?
-            args.push(CArg { value: read, access: blood.Binder.View })
+            args.push(CArg { value: read, access: blood.Binder.View, layer_state: true })
         }
     }
     for q in blood_needs(env, layer, needs, at)? {
@@ -165,7 +165,7 @@ priv fn collect_evidence_state_in(env: Env, mut s: State, r: Request, provided: 
     collect_evidence_state_sig(env, nominal_sig_view(env, layer, at)?, mut s, r, provided, i, layer, origin, mut args, mut seen)?
 }
 
-/// Append `Binder.View` state locals along `service`'s provider DAG (first-visit pre-order).
+/// Append state locals with their declared access along `service`'s provider DAG (first-visit pre-order).
 pub fn collect_evidence_state_args(env: Env, mut s: State, r: Request, provided: Vec<Provided>, upto: u64, service: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
     let seen = ProviderSeen {}
     collect_evidence_state_in(env, mut s, r, provided, upto, service, origin, mut args, mut seen)?
@@ -694,7 +694,7 @@ priv fn layer_shareable_refused(ctx: Env, services: Vec<blood.SlotPath>, needs: 
             } else { true }
             if !ok || !bound_ok {
                 let fix = layer_shareable_state_fix(ctx.own.types, f.ty)
-                let slot: blood.DiagArg = match layer_state_param_index(f) {
+                let slot: blood.DiagArg = match blood.layer_state_param_index(f) {
                     .Some(idx) => .Num(idx)
                     .None => .Word(f.name.clone())
                 }

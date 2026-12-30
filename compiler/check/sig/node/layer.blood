@@ -2,23 +2,11 @@
 /// Maps state parameters, step/call slots, inline uses, ambient caps, and routes.
 namespace blood.check;
 
-/// The constructor parameter index carried by a retained parameter slot in `SigNode.Layer.state`
-/// (`name` is `"param N"` and `init` is `None`); `None` for a `let` field. Identifiers never hold
-/// a space, so retained parameter slots cannot collide with written `let` names.
-pub fn layer_state_param_index(f: blood.SigStateField) -> Option<u64> {
-    blood.layer_state_param_index(f)
-}
-
-/// How many leading entries of `SigNode.Layer.state` are retained constructor parameters.
-pub fn layer_state_param_count(state: Vec<blood.SigStateField>) -> u64 {
-    blood.layer_state_param_count(state)
-}
-
 /// Index in `SigNode.Layer.state` of retained constructor parameter `param`, or `None` if it was
 /// moved into a `let` step during layer construction.
 pub fn layer_param_state_index(state: Vec<blood.SigStateField>, param: u64) -> Option<u64> {
     for i in 0..state.len() {
-        match layer_state_param_index(state[i]) {
+        match blood.layer_state_param_index(state[i]) {
             Option.Some(p) => if p == param { return Option.Some(i) }
             Option.None => break
         }

@@ -4179,10 +4179,13 @@ pub layer Both(mut s: State): A, B {
     fn b() -> u64 { s.cursor += 10u64 + std.buf.len<u64>(s.replies.items); s.cursor }
 }
 priv fn call_both() -> u64 needs { A, B } { A.a() + B.b() }
-priv fn relay() -> u64 needs { A, B } { call_both() }
+pub service Outer { fn next() -> u64 }
+pub layer LiveOuter: Outer needs { A } { fn next() -> u64 { A.a() } }
+priv fn nested() -> u64 needs { Outer, B } { Outer.next() + B.b() }
+priv fn relay() -> u64 needs { B, Outer } { nested() }
 priv fn run() -> u64 {
     let s = State { cursor: 0, label: "a", replies: std.Vec<u64> { items: std.buf.new<u64>() } }
-    let sum = provide { Both(mut s) } { A.a() + B.b() + call_both() + relay() }
+    let sum = provide { Both(mut s), LiveOuter } { A.a() + B.b() + call_both() + relay() }
     sum + s.cursor
 }
 test "shared" { assert run() == 135u64 }

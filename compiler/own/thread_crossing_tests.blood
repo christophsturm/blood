@@ -965,3 +965,7 @@ test "own evidence DAG walkers stay linear on shared diamonds and reject skew, c
     assert !sg_evidence_state_plain(grants, g, env, mut tm, c0, 0u32, .Any, .Require, slots)
     assert try { let _ = cx_layer_violation(g, g, .None, env, mut tm, oracle, c0, 0u32, .Scoped, mut bs)?; false } catch { blood.Unsupported { .. } => true }
 }
+
+priv fn sg_state_count(g: blood.cfg.Cfg, env: blood.Sigs, n: u32, ev: blood.EvidenceId, depth: u32) -> u64 fails { blood.Unsupported } {
+    (blood.cfg.evidence_layout(env, g.evidence, ev, depth) ?? fail sg_malformed(n)).views
+}

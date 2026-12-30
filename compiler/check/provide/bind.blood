@@ -54,21 +54,7 @@ priv fn provide_param_bind_view(env: Env, mut s: State, r: Request, n: u32, pty:
 }
 
 priv fn provide_root_local(s: State, lid: u32) -> u32 {
-    let at: blood.LocalId = blood.Ordinal.of(lid.to_u64())
-    if s.b.alias_of(at) is Option.Some(place) {
-        if s.b.g.place_view(place).root is blood.cfg.Root.Local { local } {
-            return blood.Ordinal.index(local).to_u32()
-        }
-    } else if s.b.pending_alias(at) is Option.Some((origin, place)) {
-        if origin.to_u64() < s.bodies.len() {
-            if s.bodies[origin.to_u64()].b is Option.Some(body) {
-                if body.g.place_view(place).root is blood.cfg.Root.Local { local } {
-                    return blood.Ordinal.index(local).to_u32()
-                }
-            }
-        }
-    }
-    lid
+    s.b.borrow_root(v_alias_root(s, lid) ?? lid)
 }
 
 pub const PROVIDE_MUT_BORROW_MSG: str = "cannot access a variable while it is exclusively borrowed by an active `provide` layer: access it through the provided service, or after the `provide` block ends"
@@ -106,7 +92,7 @@ priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target
             let blood.cfg.Root.Local { local: src_local } = s.b.g.place_view(place).root else {
                 fail reject(arg_at, blood.Code.InvalidInoutArgument, [])
             }
-            let root_id = blood.Ordinal.index(src_local).to_u32()
+            let root_id = provide_root_local(s, blood.Ordinal.index(src_local).to_u32())
             provide_mut_borrow_check(s, r, root_id, arg_at)?
             if !s.b.is_dead() {
                 v_at(mut s, arg.value.id.to_u32())
@@ -677,7 +663,7 @@ priv fn provide_state_arg(env: Env, mut s: State, r: Request, owner_sig: blood.S
     let (key, slot_is_owned): (str, bool) = if su < params.len() {
         (layer_param_key(index, su), params[su].binder is blood.Binder.Move)
     } else {
-        let pcount = layer_state_param_count(state)
+        let pcount = blood.layer_state_param_count(state)
         (layer_state_key(index, pcount + (su - params.len())), true)
     }
     let lid = local(r.scope, key, at)?

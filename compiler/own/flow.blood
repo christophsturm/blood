@@ -987,9 +987,12 @@ priv fn flow_record_op_touches(ctx: FlowSolveCtx, loans: LoanTable, cur: StateCu
             _ => Option.None
         }
         if path is Option.Some(value) {
-            // The body publishes its own reads and writes. At activation only
-            // the argument's own borrowed handle is unconditionally writable.
-            if ctx.g.ops.rows[oi] is blood.cfg.Op.SpliceMut { site } {
+            // A provide reserves the whole place even if no op runs. Ordinary inline
+            // calls publish the body's field writes plus the borrowed handle below.
+            if ctx.g.ops.rows[oi] is blood.cfg.Op.SpliceMut { site, whole } {
+                if whole {
+                    flow_note_write_into(ctx.g, ctx.env, ctx.domains, loans, cur, oi.to_u32(), value, [], true, mut param_changes)?
+                }
                 if mut_formal_handle_step(ctx.g, ctx.env, ctx.g.place(ctx.g.use_site(site).place).ty) is Option.Some(step) {
                     flow_note_write_into(ctx.g, ctx.env, ctx.domains, loans, cur, oi.to_u32(), value, [step], false, mut param_changes)?
                 }

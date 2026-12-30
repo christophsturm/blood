@@ -3388,14 +3388,12 @@ test "PR-12: evidence validation, state row bounds, and mut-walk nominal failure
     let sc_cfg = sct_cfg([i64_ty.clone()], [0], [], 0)
     sc_cfg.evidence = [blood.Evidence.Impl { slot: blood.SlotPath { slots: [0u16] }, args: [], inner: [] }]
     let e0 = blood.Ordinal.of<blood.EvidenceId>(0)
-    let binders: Vec<blood.Binder> = []
-    sg_state_binders(sc_cfg, sc_env, 0u32, e0, 0u32, mut binders)?
-    assert binders == [blood.Binder.View, blood.Binder.View]
+    assert sg_state_count(sc_cfg, sc_env, 0u32, e0, 0u32)? == 2u64
     let oob_env = blood.Sigs {
         slot: [99u32], defs: [blood.zero_hash()], sigs: [state_layer], edges: [Vec.new<Option<u32>>()],
     }
     let oob_failed = try {
-        sg_state_binders(sc_cfg, oob_env, 0u32, e0, 0u32, mut binders)?
+        let _ = sg_state_count(sc_cfg, oob_env, 0u32, e0, 0u32)?
         false
     } catch { blood.Unsupported { .. } => true }
     assert oob_failed

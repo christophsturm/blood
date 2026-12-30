@@ -26,7 +26,7 @@ test "mutable service bounds key the sharing pattern independent of caller proof
     let k = key_blank(inst_hash_subject(1), .None)
     k.defs.push(inst_hash_subject(2))
     k.sigs.push(blood.Hash { a: 5, b: 0, c: 0, d: 0 })
-    let frame = ClosedImpl { def: 0, args: [], inner: [], by_instance: true }
+    let frame = ClosedImpl { def: 0, args: [], inner: [] }
     k.impls = [frame.clone(), frame.clone(), frame.clone()]
     k.bounds = [[2], [2]]
     let shared = canonical_key(k)?
@@ -39,8 +39,23 @@ test "mutable service bounds key the sharing pattern independent of caller proof
     assert inst_hash_canonical(shared) != inst_hash_canonical(separate)
     k.bounds = [[0], [1]]
     assert inst_hash(k)? == inst_hash_canonical(separate)
-    for proof in mut k.impls { proof.by_instance = false }
-    assert canonical_key(k)?.impls.len() == 1
+}
+
+test "nested and direct mutable evidence share canonical rows only for the same provider" {
+    let k = key_blank(inst_hash_subject(1), .None)
+    k.defs = [inst_hash_subject(2), inst_hash_subject(3)]
+    k.sigs = [blood.zero_hash(), blood.zero_hash()]
+    let state = ClosedImpl { def: 0, args: [], inner: [] }
+    let outer = ClosedImpl { def: 1, args: [], inner: [1] }
+    k.impls = [state.clone(), state.clone(), outer]
+    k.bounds = [[2], [1]]
+    let shared = canonical_key(k)?
+    assert shared.impls.len() == 2 && shared.bounds == [[1u32], [0u32]]
+    assert shared.impls[1].inner == [0u32]
+    k.bounds = [[2], [0]]
+    assert inst_hash(k)? != inst_hash_canonical(shared)
+    k.impls[2].inner = [0]
+    assert inst_hash(k)? == inst_hash_canonical(shared)
 }
 
 test "a canonical instance id keeps types, sub-defs and impls even with no op, args or bounds" {

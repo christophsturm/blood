@@ -122,7 +122,7 @@ priv fn layer_check_steps(
     st.b.g.header.needs = hdr_needs
     st.b.g.header.fails = hdr_fails
     let fields = blood.layer_state_fields(saved_own)
-    let pcount = layer_state_param_count(fields)
+    let pcount = blood.layer_state_param_count(fields)
     let scope: Vec<Binding> = []
     let param_tys: Vec<blood.TyId> = []
     let final_moved: Vec<bool> = Vec.filled(base, false)
