@@ -979,12 +979,29 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
 }
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)replacement {
     NSString *current = field.text ?: @"";
-    if (NSMaxRange(range) > current.length) return NO;
-    NSString *value = [current stringByReplacingCharactersInRange:range withString:replacement];
+    if (range.location > current.length || range.length > current.length - range.location) return NO;
+    // Match ui.field_single_line before checking the UTF-8 budget. Return
+    // remains a key action in textFieldShouldReturn, separate from a paste.
+    NSString *clean = [replacement stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    clean = [[clean componentsSeparatedByCharactersInSet:
+              [NSCharacterSet characterSetWithCharactersInString:@"\r\n\t\u0085\u2028\u2029"]]
+             componentsJoinedByString:@" "];
+    NSString *value = [current stringByReplacingCharactersInRange:range withString:clean];
     NSUInteger oldBytes = [current lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     NSUInteger newBytes = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    return (newBytes <= _editorBytes || newBytes < oldBytes) &&
-           [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+    if (newBytes > _editorBytes && newBytes >= oldBytes) return NO;
+    if ([clean isEqualToString:replacement]) return YES;
+    if (_mirroring || _inFlight || field != _input || !_wantsKeyboard || !_field) return NO;
+    // UITextField's delegate cannot substitute a string. Apply it once, restore
+    // the post-insertion caret and suppress UIKit's original replacement.
+    _mirroring = YES;
+    field.text = value;
+    UITextPosition *end = [field positionFromPosition:field.beginningOfDocument
+                                              offset:(NSInteger)(range.location + clean.length)];
+    if (end) field.selectedTextRange = [field textRangeFromPosition:end toPosition:end];
+    _mirroring = NO;
+    [self edited:nil];
+    return NO;
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)field {
     if (!field.markedTextRange) [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil];
