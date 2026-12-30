@@ -5,7 +5,7 @@ description: Bring the local Blood fork up to date with upstream - fast-forward 
 
 # Sync the fork with upstream
 
-Read `AGENTS.local.md` in the repo root first: it has the model, the branch table and the toolchain setup. This skill is the procedure for the one job that touches every branch. Nothing here pushes.
+Only the integrator in the main checkout runs this procedure. Read the current rules and branch table with `git show local:AGENTS.local.md`. For a batch of finished fixes, follow “Integrating a batch” there instead. Nothing here pushes.
 
 The layers, bottom to top: `dev` (upstream) → `local` (rule files and skills) → one branch per feature → `integration`.
 
@@ -13,23 +13,29 @@ Work through the steps in order and keep a checklist. Stop and report, without g
 
 ## 1. Before changing anything
 
+Run `git worktree list` and `git -C <path> status --short --branch` for each affected checkout. Wait for workers to hand off their branches before moving any shared refs. A clean checkout can still be in use. Compare `git branch --no-merged integration` with the table and handoffs. Leave unfinished work out of the rebuild. Never force a branch out of another worktree or stash someone else's edits.
+
+Run each operation in the worktree that holds its branch. For example, if `local` has its own checkout, run step 2 there. Return to the main checkout for `integration`. For a rebuild without an upstream sync, use the current seed, record the combined branches' commits below and continue at step 4. Skip the fetch and rebases.
+
 ```sh
 git status --short                       # must be empty; commit or ask if not
 git fetch origin
 git rev-list --count dev..origin/dev     # how far behind
 git show origin/dev:.github/release/seed.json   # the pinned seed
-old_local=$(git rev-parse local)         # the commit every feature branch sits on now
+old_local=$(git rev-parse local)
+old_edits=$(git rev-parse ui-ios-field-edits)
 ```
 
 If the pinned tag changed, install it (`blood toolchain install X.Y.Z`, no leading `v`) and use it for everything below. Never build with an older seed "to see if it still works".
 
-Record the commits that live only on `integration`, oldest first, before the branch is recreated:
+Record each combined branch's own commits separately, oldest first, before moving `local`.
 
 ```sh
+git log --first-parent --no-merges --reverse --format='%H %s' local..ui-integration
 git log --first-parent --no-merges --reverse --format='%H %s' local..integration
 ```
 
-Feature commits reach `integration` through merges, so the non-merge commits on its first-parent line are exactly the ones made there. Run this before `local` moves.
+Feature commits arrive through merges. The non-merge commits on each first-parent line include the tests that depend on several fixes.
 
 ## 2. Move `dev` and `local`
 
@@ -49,9 +55,13 @@ Read upstream's new `AGENTS.md` once: a changed gate or rule there may need a ma
 
 ## 3. Rebase the feature branches
 
+Process one branch at a time in table order. Check `git log --oneline "$old_local"..<branch>` before replaying it. If a branch was rebased separately, identify its actual old base so you replay only its own commits. For a branch already checked out, use `git -C <path> rebase --onto local "$old_local"` in its idle worktree. For an unoccupied branch, use the command below. Run the gate in the checkout containing the rebased branch.
+
 ```sh
-git rebase --onto local $old_local <branch>     # once per branch in the table, one at a time
+git rebase --onto local "$old_local" <branch>
 ```
+
+For a stacked fix, substitute its new parent and the parent's recorded old tip in either form. In particular, rebase `ui-ios-field-paste` with `--onto ui-ios-field-edits "$old_edits"` after moving `ui-ios-field-edits`.
 
 Use `--onto` with the recorded commit, not a plain `git rebase local`: `local` was rewritten, and a plain rebase would try to replay its old commits. Check `git status` after each one: a loop over branches keeps going after a conflict and hides it. Resolve by keeping upstream's new shape and re-adding our part. Seen so far, all in `perf-native-step-counter`:
 
@@ -72,12 +82,14 @@ Lint prints upstream's own findings too. To see whether any are ours, use `ratch
 - `docs/guide/*.md` pages have size caps. Use the current limit reported by Kaizen. Leave room in `perf.md` for both counters together and keep details in `///` docs.
 - A folder may not hold a family of `x_*` files; move them into `x/`.
 
-## 5. Recreate `integration`
+## 5. Recreate the combined branches
+
+In the `ui-integration` checkout, rebuild that branch from `local` with the UI rows in table order as described in `AGENTS.local.md`. Replay its own commits from step 1 and test it with the seed. Then in the main checkout, include that verified branch once in place of its individual UI rows. This carries the combined UI tests into `integration`.
 
 ```sh
 git checkout -B integration local
-git merge --no-ff <branch>               # every branch in the table, in table order
-git cherry-pick <the commits recorded in step 1>
+git merge --no-ff <branch>               # one at a time, in table order
+git cherry-pick <commits recorded for integration in step 1>
 ```
 
 Conflicts that come back every time when `perf-heap-live-counter` is merged after `perf-native-step-counter`:
@@ -85,17 +97,11 @@ Conflicts that come back every time when `perf-heap-live-counter` is merged afte
 - Both branches add a counter to the same line in `docs/guide/perf.md`. Keep both names within the page limit.
 - Both branches append tests to `std/perf_tests.blood`. Keep both sets and restore the `}` and blank line after the last step test. Before committing the merge, run `blood check std/perf_tests.blood` with the compiler built from the rebased step-counter branch in step 4. The seed lacks the step intrinsic and the previous integration compiler may predate upstream manifest changes.
 
-Then `blood-dev kaizen --strict` on `integration`.
+Verify `git merge-base --is-ancestor <branch> integration` for every gated branch, then run `BASE_REF=local blood-dev kaizen --strict` on `integration`.
 
 ## 6. Rebuild and install
 
-```sh
-T=~/.blood/toolchains/integration
-blood build blood.drive.main -o $T/blood
-chmod -R u+rwX $T/std-store && rm -r $T/std-store && $T/blood build --std-store $T/std-store
-```
-
-The std-store is sealed to one exact binary, so it is rebuilt every time the binary is.
+Run the install commands in “Integrating a batch” in `AGENTS.local.md` once from `integration` with the seed on `PATH`. The std-store is sealed to one exact binary, so it is rebuilt every time the binary is.
 
 ## 7. Verify with the installed compiler
 

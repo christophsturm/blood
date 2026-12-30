@@ -62,17 +62,25 @@ This checkout is Christoph's working copy of upstream Blood. `AGENTS.md` holds u
 
 There is no standard local variant of `AGENTS.md`, so this file is the one source and each agent gets a pointer to it, all committed on `local`: `CLAUDE.md` imports it for Claude Code, and `AGENTS.override.md` serves Codex (a generated copy of `AGENTS.md` followed by this file, because Codex reads the override instead of `AGENTS.md`). After editing this file, or after upstream changes `AGENTS.md`, run `cat AGENTS.md AGENTS.local.md > AGENTS.override.md` and commit both on `local`.
 
+## Parallel bug fixes
+
+**One agent per bug, one integrator at a time.** The agent coordinating the work in the main checkout (the first entry in `git worktree list`) is the integrator. Only that agent updates `local` and the branch table, merges into `ui-integration` or `integration`, and installs the shared compiler and std-store. A solo agent in the main checkout can do both jobs.
+
+- **Integrator.** List the bugs, branches and dependencies in the coordinating conversation. Give each worker a separate worktree and point them to `git show local:AGENTS.local.md` for current instructions. Keep the main checkout on `integration` while they work. Collect their results and build once for the batch.
+- **Worker.** Work only in your assigned worktree. Follow “Working on a bug” below and stop after the handoff, even if you finish last. Never switch branches in another checkout, update the shared toolchain or run `fork-sync`.
+- **Independent conversations.** If the fixes started separately, each worktree agent is a worker. Leave the commits on their branches until Christoph asks one agent in the main checkout to integrate them, for example “Integrate the tested fixes from X and Y together.” No worker automatically takes over.
+
 ## The model
 
-- `origin` is `anomalyco/blood`, read-only for us. Upstream takes issues, not outside pull requests, and ignores pasted patches. There is no GitHub fork. Never push, and never file or comment on an upstream issue, unless Christoph asks in that conversation.
+- `origin` is `anomalyco/blood`, read-only for us. Upstream takes issues, not outside pull requests, and ignores pasted patches. Never push to any remote, file an upstream issue or comment on one unless Christoph asks in that conversation.
 - `dev` is a plain copy of `origin/dev`. Never commit on it.
 - `local` is `dev` plus our rule files and skills, and nothing else: this file, `AGENTS.override.md`, the extra line in `CLAUDE.md`, and `.agents/skills/` (with the `.claude/skills` links). No code. Every other branch of ours is built on it, so every branch carries the rules.
-- Each change we want lives on its own branch cut from `local`, one branch per upstream issue (filed or planned), so each can be described and dropped on its own. All feature branches sit on the same `local` commit. What a feature changes is `git diff local...<branch>`.
-- `integration` is `local` plus every feature branch merged with `--no-ff`, plus a few commits that need more than one feature. It is rebuilt from scratch on every upstream sync, so nothing may live only there except those commits. The compiler built from it is installed at `~/.blood/toolchains/integration/` and is what other projects use.
+- Each change lives on its own branch cut from `local`, one branch per upstream issue (filed or planned), so each can be described and dropped on its own. Inspect it with `git diff local...<branch>`. For a dependent branch, use its parent in place of `local`.
+- `integration` contains `local`, the tested fixes merged with `--no-ff` and a few commits that need more than one feature. It is rebuilt from scratch on every upstream sync, so nothing may live only there except those commits. Other projects use the compiler installed at `~/.blood/toolchains/integration/`.
 
 ## Branches
 
-Keep this table current: add a row when a branch is created, and change it when a branch is renamed, filed upstream, or dropped. The table changes on `local` (see "Changing the rules").
+The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. Workers supply the row in their report.
 
 | Branch | What it adds | Touches | Upstream issue |
 |---|---|---|---|
@@ -110,47 +118,45 @@ BLOOD_STD_STORE=0 sh tools/build-bdev.sh ~/.blood/toolchains/v0.0.27/blood <scra
 
 Use that binary wherever this file or the skill says `blood-dev`.
 
-## Starting a new feature
+## Working on a bug
 
-1. `git status` must be clean. Do not sync with upstream first unless asked; a new branch starts from `local`, like the others.
-2. `git checkout -b <plain-kebab-name> local`. If the feature cannot work without another of our branches, say so before starting; cutting it from that branch is allowed but must be noted in the table.
-3. Before designing, search upstream for the same request (`gh search issues --repo anomalyco/blood ...`) and read what `AGENTS.md` routes to.
-4. Build it, with tests, docs and `///` comments in the same commit as the code.
-5. Finish gate on the branch, with `local` as the base: the tests that reach the change, `blood check`, `blood lint` (no findings of our own), `blood-dev ci ratchet-diff --base local --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=local blood-dev kaizen --strict`. A runtime or allocator change also runs its tests under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
-6. Commit on the feature branch. Local commits on feature branches, `local` and `integration` are part of this workflow and need no extra permission; pushing does.
-7. Add the row to the table (next section).
+1. Check `git worktree list` and `git status --short --branch`. Start clean. Use the existing branch and worktree for a follow-up once its owner has handed it over. Do not sync with upstream first unless asked.
+2. Start a new fix from `local`, even when the caller is on `integration`. In a fresh worktree supplied by T3, use `git switch -c <plain-kebab-name> local` unless the correct branch is already checked out. For a manual worktree, use `git worktree add -b <plain-kebab-name> <path> local` and work in that directory. If a fix requires another branch, say so first, base it on that branch and record the dependency.
+3. Use the worktree's default Blood store (`blood load --stage-only .` once) or a private `BLOOD_DB`. Give each worker its own scratchpad for `blood`, `blood-dev` and build outputs.
+4. Before designing, search upstream for the same request (`gh search issues --repo anomalyco/blood ...`) and read what `AGENTS.md` routes to. Keep tests, docs and `///` comments in the same commit as the code.
+5. Run the tests that reach the change, `blood check`, `blood lint` (no findings of our own), `blood-dev ci ratchet-diff --base local --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=local blood-dev kaizen --strict`. A runtime or allocator change also runs its tests under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
+6. Commit on the feature branch. Local commits in the assigned role need no extra permission.
+
+**Hand off in your final reply.** Say **ready** only after the gate passes and the worktree is clean. Include the branch, full commit (`git rev-parse HEAD`), base and dependencies, proposed table row, commands and results. Otherwise say **blocked** and explain what remains. Further edits require a fresh handoff.
 
 ## Changing the rules
 
-Rule files and skills change on `local` only, never on a feature branch or on `integration`:
+The integrator edits rules, skills and table rows only on `local`. Use its clean worktree or create one with `git worktree add <path> local`. Regenerate the Codex copy as described above, commit, then merge `local` into `integration` from the main checkout. A rules-only merge needs no compiler rebuild.
 
-```sh
-git checkout local            # edit, regenerate AGENTS.override.md if this file or AGENTS.md changed, commit
-old=$(git rev-parse local~1)  # the commit the other branches still sit on
-git rebase --onto local $old <branch>    # once per feature branch
-```
+For table-only edits or while workers are active, defer feature rebases as a group until the next sync. Otherwise, record `old=$(git rev-parse local)` and the old tips of stacked parents before editing. After committing, rebase each feature with `git rebase --onto local "$old" <branch>`, following the worktree and dependency rules in step 3 of `fork-sync`.
 
-Then merge `local` into `integration` (`git checkout integration && git merge local`), or let the next sync recreate it. For a table row alone it is fine to commit on `local` and leave the rebases to the next sync.
+## Integrating a batch
 
-## Putting a finished feature into the integration build
+1. Account for every assigned bug. Set aside blocked fixes and their dependants. Check `git rev-parse <branch>` against each handoff. If the tip moved, get fresh results. For an independent fix with no report, run the branch gate yourself after the worker finishes.
+2. Review `git log --oneline local..<tested-sha>` for each fix. If it brings in unrelated work or a different upstream base, return it to the worker before merging. Register the ready branches together on `local` (see “Changing the rules”).
+3. Keep the existing merges on `integration`. From its clean checkout, merge the ready commits in table order, dependencies first. Use `git merge --no-ff -m "Merge <branch> into integration" <tested-sha>`. Worker branches can stay checked out elsewhere. Group UI rows by merging them with `--no-ff` in the clean `ui-integration` worktree, testing with the seed, then merging that verified tip once into `integration`.
+4. Preserve both fixes when resolving conflicts. Run `blood check` and the affected tests with a compiler that understands the merged code. Send single-feature corrections back to their branch for another gate. Commit tests that require several features separately on the combined branch.
+5. Verify `git merge-base --is-ancestor <tested-sha> integration` for every accepted commit. Run `BASE_REF=local blood-dev kaizen --strict`. Once the whole batch passes, build and install **once** from `integration` with the pinned seed on `PATH`.
 
-1. `git checkout integration && git merge --no-ff <branch>`. Conflicts between our branches are expected in files that several of them append to; keep both sides, then check the file still parses (`blood check`).
-2. A test that needs two features goes on `integration` as its own commit, never on a feature branch.
-3. Rebuild and install, then run the tests of every feature with the installed compiler:
+   ```sh
+   T=~/.blood/toolchains/integration
+   blood build blood.drive.main -o "$T/blood" &&
+   chmod -R u+rwX "$T/std-store" && rm -r "$T/std-store" &&
+   "$T/blood" build --std-store "$T/std-store"
+   ```
 
-```sh
-T=~/.blood/toolchains/integration
-blood build blood.drive.main -o $T/blood                  # with the seed on PATH
-chmod -R u+rwX $T/std-store && rm -r $T/std-store && $T/blood build --std-store $T/std-store
-```
-
-4. `blood-dev kaizen --strict` on `integration` as well.
+6. Put `$T` first on `PATH` and run every feature's tests, including the new regressions and combined tests (see step 7 of `fork-sync`). Report the integrated SHA, which fixes it includes, any omissions and whether the installed build passed.
 
 A project outside this repo depends on a package of ours with `source: .Git { url: "file:///Volumes/thundy/Projects/lang/blood", branch: "integration", path: "pkg/<name>" }`, and needs `blood pkg update` after `integration` changes.
 
 ## Syncing with upstream
 
-Use the `fork-sync` skill, or read `.agents/skills/fork-sync/SKILL.md` directly if skills are not available. It moves `dev`, `local`, every branch in the table and `integration` onto current upstream, reinstalls the compiler, and lists the conflicts that come back every time.
+Only the integrator runs `fork-sync`, when asked to sync or rebuild from scratch and after workers have finished. Read `.agents/skills/fork-sync/SKILL.md` directly if skills are unavailable. A normal batch uses the existing `integration` branch and needs no upstream sync.
 
 ## Reporting
 
