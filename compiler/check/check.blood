@@ -314,7 +314,7 @@ priv enum NarrowKind { Direct, Lent }
 pub struct Narrow { pub key: PlaceKey, pub local: u32, priv kind: NarrowKind = .Direct }
 
 @derive(Copy)
-pub struct ProvideMutBorrow { pub root_local: u32, pub at: blood.Site }
+pub struct ProvideMutBorrow { pub root_local: u32, pub allowed_alias: u32, pub at: blood.Site }
 
 pub struct Request { expr: std.meta.Expr, scope: Vec<Binding>, narrow: Vec<Narrow> = [], ctx: Context, provided: Vec<Provided> = [], in_region: bool = false, in_plain_fn: bool = false, cap_clamp: Option<u32> = Option.None, lazy_unconfirmed: Vec<u32> = [], provide_mut_borrows: Vec<ProvideMutBorrow> = [] }
 

@@ -385,7 +385,11 @@ priv fn dot_flow_restore(mut s: State, outer: DotFlow) {
 /// when asked), leaving `s.tries` to the caller.
 pub fn check_scoped_expr(env: Env, mut s: State, r: Request, outer: DotFlow, move loops: Vec<LoopFrame>, restore_loops: bool) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let returns = s.returns
-    defer { s.returns = returns }
+    let saved_locks = std.mem.replace(mut s.b.mut_locks, r.provide_mut_borrows.clone())
+    defer {
+        s.returns = returns
+        s.b.mut_locks = saved_locks
+    }
     let n = try { expr(env, mut s, r)? } catch {
         blood.Rejected { diags } => { dot_flow_restore(mut s, outer); s.loops = loops; fail blood.Rejected { diags } }
         blood.Unsupported { feature, site: blame, rule } => { dot_flow_restore(mut s, outer); s.loops = loops; fail blood.Unsupported { feature, site: blame, rule } }
@@ -423,7 +427,10 @@ priv fn elab_finish_dot_in(env: Env, mut s: State, mut pd: PendingDot, chosen: u
         in_plain_fn: pd.req.in_plain_fn,
         cap_clamp: pd.req.cap_clamp,
         lazy_unconfirmed: std.mem.take(mut pd.req.lazy_unconfirmed),
+        provide_mut_borrows: std.mem.take(mut pd.req.provide_mut_borrows),
     }
+    let saved_locks = std.mem.replace(mut s.b.mut_locks, req.provide_mut_borrows.clone())
+    defer { s.b.mut_locks = saved_locks }
     match t.sig.node {
         blood.SigNode.Fn { params, ret, fails: row, intrinsic, defaults, .. } => {
             let inf = fn_call_start(env, mut s, req, t, pd.type_args, .None)?
