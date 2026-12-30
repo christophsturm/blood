@@ -532,10 +532,9 @@ priv fn sg_evidence_deterministic_in(ev_table: Vec<blood.Evidence>, env: blood.S
     .Some(height)
 }
 
-/// Whether a non-foreign service or trait op's call-site evidence and trailing layer-state views
-/// are all resolved, host-free, deterministic, and strictly plain (`ty_plain_state`). Keeping
-/// non-`Copy`, `@interior_mut`, raw-pointer, and non-deterministic/open trait impls
-/// non-deterministic preserves `flow_lose` copy-taint tracking across caller wrappers.
+/// Whether a non-foreign service or trait op's evidence and trailing state arguments
+/// are resolved and deterministic. Owned data and exclusive lexical access are allowed.
+/// Interior cells, raw pointers and unresolved proofs fail closed.
 priv fn sg_op_deterministic(g: blood.cfg.Cfg, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, n: u32, service: bool, which: u32, param_count: u64, state_count: u64, args: Vec<blood.cfg.Arg>, evidence: Vec<blood.EvidenceId>) -> bool fails { blood.Unsupported } {
     if evidence.len() == 0 { return false }
     for ei in 0..evidence.len() {

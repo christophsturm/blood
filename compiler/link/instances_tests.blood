@@ -22,6 +22,27 @@ priv fn close_type_slots_memo(
     close_type_source_memo(mut k, src, id, .Env { slots, env }, depth, mut ix, mut memo, cache)?
 }
 
+test "mutable service bounds key the sharing pattern independent of caller proof numbers" {
+    let k = key_blank(inst_hash_subject(1), .None)
+    k.defs.push(inst_hash_subject(2))
+    k.sigs.push(blood.Hash { a: 5, b: 0, c: 0, d: 0 })
+    let frame = ClosedImpl { def: 0, args: [], inner: [], by_instance: true }
+    k.impls = [frame.clone(), frame.clone(), frame.clone()]
+    k.bounds = [[2], [2]]
+    let shared = canonical_key(k)?
+    assert shared.impls.len() == 1 && shared.bounds == [[0u32], [0u32]]
+    k.bounds = [[1], [1]]
+    assert inst_hash(k)? == inst_hash_canonical(shared)
+    k.bounds = [[2], [0]]
+    let separate = canonical_key(k)?
+    assert separate.impls.len() == 2 && separate.bounds == [[0u32], [1u32]]
+    assert inst_hash_canonical(shared) != inst_hash_canonical(separate)
+    k.bounds = [[0], [1]]
+    assert inst_hash(k)? == inst_hash_canonical(separate)
+    for proof in mut k.impls { proof.by_instance = false }
+    assert canonical_key(k)?.impls.len() == 1
+}
+
 test "a canonical instance id keeps types, sub-defs and impls even with no op, args or bounds" {
     let def = inst_hash_subject(1)
     assert inst_hash_canonical(key_blank(def, Option.None)) == blood.DefSubject.id(def)

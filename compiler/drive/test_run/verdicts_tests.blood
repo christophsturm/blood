@@ -4152,6 +4152,67 @@ test "k2_run_truncate_revocation treats EPERM like Denied and keeps EIO as Other
         assert k2_run_revocation_state(runs_dir) is .Invalid
     }
 }
+priv const KV_VEC_SHIM: str = "pub trait Discard {}\npub fn std.buf.new<T: ?Discard>() -> buf<T> = @intrinsic(\"buf_new\")\npub fn std.buf.len<T: ?Discard>(b: buf<T>) -> u64 = @intrinsic(\"buf_len\")\npub fn std.perf.steps() -> u64 = @intrinsic(\"steps\")\npub struct Vec<T> { pub items: buf<T> }\npub fn std.Vec.cap<T: ?Discard>(v: Vec<T>) -> u64 { if std.perf.steps() != 0u64 { return std.buf.len<T>(v.items) }; 6u64 }\nnamespace std.rt;\npub fn buf_flush() {}\npub fn buf_free_sized(addr: u64, cap: u64, elem_size: u64) {}\npub fn buf_copy_val_aligned(old_data: u64, alloc_len: u64, copy_len: u64, elem_size: u64, elem_align: u64, site: u64) -> (u64, u64, u64) { (0, 0, 0) }\n"
+
+test "K2 verdicts: mutable providers share one frame and replay pure VM and native verdicts" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved = bp_save_env(["BLOOD_TEST_VM", "BLOOD_DEV_STRICT", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved) }
+        bp_unsetenv("BLOOD_DEV_STRICT")
+        bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-mutable-providers")?
+        defer { std.os.remove_all(dir) ?? () }
+        let target = "pub fn std.os.target_os() -> u8 = @intrinsic(\"target_os\")\n"
+        let strings = """
+pub fn str_free_val(data: u64, cap: u64) {}
+pub fn str_clone_val(data: u64, len: u64, cap: u64) -> (u64, u64, u64) { (data, len, cap) }
+"""
+        assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}${target}${KV_VEC_SHIM}${strings}")? == 0u8
+        let root = kv_app(dir)?
+        let source = """
+namespace app
+pub struct State { pub cursor: u64, pub label: str, pub replies: std.Vec<u64> }
+pub service A { fn a() -> u64 }
+pub service B { fn b() -> u64 }
+pub layer Both(mut s: State): A, B {
+    fn a() -> u64 { s.cursor += s.label.len; s.cursor }
+    fn b() -> u64 { s.cursor += 10u64 + std.buf.len<u64>(s.replies.items); s.cursor }
+}
+priv fn call_both() -> u64 needs { A, B } { A.a() + B.b() }
+priv fn relay() -> u64 needs { A, B } { call_both() }
+priv fn run() -> u64 {
+    let s = State { cursor: 0, label: "a", replies: std.Vec<u64> { items: std.buf.new<u64>() } }
+    let sum = provide { Both(mut s) } { A.a() + B.b() + call_both() + relay() }
+    sum + s.cursor
+}
+test "shared" { assert run() == 135u64 }
+test "target" { let _ = std.os.target_os(); assert run() == 135u64 }
+"""
+        std.sys.Fs.write("$root/src/suite_tests.blood", std.bytes.of_str(source))?
+        let disk = blood.drive_core.system_disk()
+        for (engine, suffix) in [(blood.runner.TestEngine.Native, "native"), (blood.runner.TestEngine.Vm, "vm")] {
+            // Explicit --engine bypasses verdict reuse. Exercise both automatic lanes with
+            // separate stores so a hit from one cannot stand in for execution on the other.
+            blood.drive_core.host_set_knob("TEST_VM", if engine is .Vm { "1" } else { "0" })
+            if engine is .Vm && !blood.runner.vm_lane_on() { continue }
+            let req = TestRequest {}
+            let db = "$dir/db-$suffix"
+            let cold = kv_remembered_db(mut disk, dir, db, root, req)?
+            assert cold.ok && cold.executed == 2 && cold.cached == 0
+            assert cold.choices.len() == 2
+            assert cold.choices[0].tier is .Some(.Pure)
+            assert cold.choices[1].tier is .Some(.TargetPure)
+            for choice in cold.choices { assert choice.engine is .Some(actual) && actual == engine }
+            let warm = kv_remembered_db(mut disk, dir, db, root, req)?
+            assert warm.ok && warm.replayed && warm.cached == 2 && warm.executed == 0
+            // A different selection cannot use the whole-run receipt. It must still hit
+            // the individual verdict for the shared provider.
+            let one = kv_remembered_db(mut disk, dir, db, root, TestRequest { filter: ["shared"], engine: .Auto })?
+            assert one.ok && one.cached == 1 && one.executed == 0 && kv_cached(one, "app.shared")
+        }
+    }
+}
+
 test "K2 verdicts: engine-bound cones stay on one engine and reject VM-to-native cutover replay" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "k2-verdict-engine-bound")?
@@ -4257,8 +4318,7 @@ test "K2 verdicts: engine-bound cones stay on one engine and reject VM-to-native
         blood.drive_core.host_set_knob("TEST_VM", "1")
         // `vm_lane_on()` stays false under allocator sanitizer runs (which force native).
         if blood.runner.vm_lane_on() {
-            let vec_shim = "pub trait Discard {}\npub fn std.buf.new<T: ?Discard>() -> buf<T> = @intrinsic(\"buf_new\")\npub fn std.buf.len<T: ?Discard>(b: buf<T>) -> u64 = @intrinsic(\"buf_len\")\npub fn std.perf.steps() -> u64 = @intrinsic(\"steps\")\npub struct Vec<T> { pub items: buf<T> }\npub fn std.Vec.cap<T: ?Discard>(v: Vec<T>) -> u64 { if std.perf.steps() != 0u64 { return std.buf.len<T>(v.items) }; 6u64 }\nnamespace std.rt;\npub fn buf_flush() {}\npub fn buf_free_sized(addr: u64, cap: u64, elem_size: u64) {}\npub fn buf_copy_val_aligned(old_data: u64, alloc_len: u64, copy_len: u64, elem_size: u64, elem_align: u64, site: u64) -> (u64, u64, u64) { (0, 0, 0) }\n"
-            assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}${vec_shim}")? == 0u8
+            assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}${KV_VEC_SHIM}")? == 0u8
             let app = "$dir/cap_app"
             std.os.mkdir_all("$app/src")?
             std.sys.Fs.write("$app/package.blood", std.bytes.of_str("Package { name: \"cap_app\", version: \"0.1.0\", src: \"src\" }\n"))?

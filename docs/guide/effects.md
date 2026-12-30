@@ -18,13 +18,14 @@ test "clock" {
 }
 ```
 
-- One `provide` sorts deps and drops stateful layers LIFO. Wrapping layers
-  (`layer S.Wrap: S needs { S }`) stack left-to-right above the base in any base position
-  (`provide { S.Live, S.Auth, S.Log }`: `S.Log` innermost).
-- Services are open interfaces (pure code too): libraries ask `needs { S }`; any pkg writes a
-  `layer`.
-- Single-service layers are bare (`S = L` disambiguates); `layer B = { A, C }` groups layers; `provide { std.sys.Host }` is roots-only, lazy.
-- Layers take `view`/`move` state (`mut`: `layer_captures_borrow`), may declare `fails`, bind `let` steps, and register `defer`/`errdefer` calls (one direct non-generic call, no nested args; `errdefer` cannot fail); ops narrow/omit the op's `fails`.
+- `provide` sorts deps and drops layers LIFO. Wrappers (`layer S.Wrap: S needs { S }`)
+  stack left to right above the base, wherever it appears. In `provide { S.Live, S.Auth, S.Log }`, `S.Log` is innermost.
+- Any package can implement a service. Name a layer, pin `S = L` or group layers
+  with `layer B = { A, C }`. `provide { std.sys.Host }` is lazy and roots-only.
+- `layer L(mut x: T): S` in `provide { L(mut x) } { ... }` borrows all of `x` through teardown.
+  Changes survive failure. No worker capture or re-entry.
+- Layers also take `view`/`move`, bind `let` and declare `fails`. Ops may narrow failures.
+  Each `defer`/`errdefer` is one direct non-generic call without nested args. `errdefer` cannot fail.
 
 ## Callbacks and traits
 
