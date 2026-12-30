@@ -129,6 +129,12 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 @end
 @interface UIEvent : NSObject @end
 @interface UIPressesEvent : UIEvent @end
+@interface UIPasteboard : NSObject
++ (instancetype)generalPasteboard;
+@property(copy) NSString *string;
+@property(copy) NSArray *items;
+@end
+
 @interface UITouch : NSObject
 @property(nonatomic) CGPoint pt;
 @property(nonatomic) NSTimeInterval timestamp;
@@ -247,6 +253,13 @@ priv fn bvc_uikit_stub_impl() -> str {
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+static UIPasteboard *g_board;
+@implementation UIPasteboard
++ (instancetype)generalPasteboard { return g_board; }
+- (void)setItems:(NSArray *)items { assert(!items.count); self.string = nil; }
+- (NSArray *)items { return @[]; }
+@end
 
 BOOL g_a11y_reduce_motion = NO;
 BOOL g_a11y_reduce_transparency = NO;
