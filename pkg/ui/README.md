@@ -140,6 +140,7 @@ With `col_rev` and `row_rev`, change `rev` whenever anything inside changes, inc
 | `v.toggle(key, label, checked, on_toggle)` | an on/off button. `on_toggle` is a plain function; `v.toggle_on` takes a closure. |
 | `v.field(key, label, value, spec, send)` | a single-line text field. `spec` is a `ui.FieldSpec`, and `send` turns the new text into a message. |
 | `v.text_field(key, label, field, spec, send)` | a text field that keeps a `ui.TextField` with undo and selection. `send` gets a `ui.FieldChange`. |
+| `v.field_with_hint`, `v.text_field_with_hint`, `ui.kit.field_with_hint` | pass a hint such as `"owner/project"` immediately before the callback. The label remains the accessible name. Only an empty editable field displays it. |
 | `v.editor(key, label, doc, owner)` | a multi-line editor over a `ui.SharedDocument` |
 | `v.image(key, size, image)`, `v.icon(key, name, size, spec)` | an image or an icon. On iOS, use `ui.ios.upload_image(handle, rgba, w, h)` during the event callback. Pass the ID as the fifth argument to update, then `ui.ios.release_image(handle, id)` when done |
 | `v.canvas(key, size, paint)` | vector strokes and shapes from a paint function |
