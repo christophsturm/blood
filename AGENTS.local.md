@@ -6,11 +6,11 @@ There is no standard local variant of `AGENTS.md`, so this file is the one sourc
 
 ## Parallel bug fixes
 
-**One agent per bug, one integrator at a time.** The agent coordinating the work in the main checkout (the first entry in `git worktree list`) is the integrator. Only that agent updates `local` and the branch table, merges into `ui-integration` or `integration`, and installs the shared compiler and std-store. A solo agent in the main checkout can do both jobs.
+**Reserve the primary checkout for integration.** It is the first entry in `git worktree list`. Keep it on `integration`. One agent owns a batch there from collecting handoffs through verifying the installed build. The role can pass to another agent between batches. No agent needs to stay running.
 
-- **Integrator.** List the bugs, branches and dependencies in the coordinating conversation. Give each worker a separate worktree and point them to `git show local:AGENTS.local.md` for current instructions. Keep the main checkout on `integration` while they work. Collect their results and build once for the batch.
-- **Worker.** Work only in your assigned worktree. Follow “Working on a bug” below and stop after the handoff, even if you finish last. Never switch branches in another checkout, update the shared toolchain or run `fork-sync`.
-- **Independent conversations.** If the fixes started separately, each worktree agent is a worker. Leave the commits on their branches until Christoph asks one agent in the main checkout to integrate them, for example “Integrate the tested fixes from X and Y together.” No worker automatically takes over.
+- **Integrator.** Track each bug, branch, implementation owner (worker or conversation link), dependencies and tested commit in the coordinating conversation. Only the integrator maintains `local`, merges into `ui-integration` and `integration`, runs `fork-sync` and installs the shared compiler and std-store.
+- **Implementation owner.** Do all feature work in a separate linked worktree per bug, including follow-up fixes after integration feedback. Read `git show local:AGENTS.local.md` for current instructions. Stop after the handoff. Even a solo agent changes worktrees when switching roles.
+- **Independent conversations.** Each feature agent hands off its branch. When Christoph asks an agent in the primary checkout to integrate the fixes, that agent owns the batch. Finishing last never assigns the role.
 
 ## The model
 
@@ -20,25 +20,27 @@ There is no standard local variant of `AGENTS.md`, so this file is the one sourc
 - Each change lives on its own branch cut from `local`, one branch per upstream issue (filed or planned), so each can be described and dropped on its own. Inspect it with `git diff local...<branch>`. For a dependent branch, use its parent in place of `local`.
 - `integration` contains `local`, the tested fixes merged with `--no-ff` and a few commits that need more than one feature. It is rebuilt from scratch on every upstream sync, so nothing may live only there except those commits. Other projects use the compiler installed at `~/.blood/toolchains/integration/`.
 
-## Branches
+## Branches required in integration
 
-The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. Workers supply the row in their report.
+**This table on `local` is the complete list of feature branches that belong in `integration`.** Start from `local` for a rebuild. Follow the rows in order within each target, dependencies first. Merge the verified `ui-integration` group into `integration` once. Never infer membership from open worktrees, branch names or `git branch --no-merged`.
 
-| Branch | What it adds | Touches | Upstream issue |
-|---|---|---|---|
-| `perf-native-step-counter` | `std.perf.steps_spent()`, `std.perf.count_steps() { .. }`: steps readable in native builds | compiler + std | #7523, filed 2026-12-26 |
-| `tree-sitter-custom-grammars` | `bstb_from_parser_c`, `parser_set_custom_scanner`, `apps/ts-corpus` | pkg + apps | not filed |
-| `perf-heap-live-counter` | `std.perf.heap_live_bytes()`, `heap_live_blocks()` | std only | not filed; upstream #2912 is related |
-| `pure-ui-tests` | `ui.Headless` sessions and `Tape.replay` / `replay_with` for cacheable UI tests | pkg/ui + docs + lint config | #10874, filed 2026-12-28 |
-| `mut-layer-params` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | not filed |
-| `ui-ios-images` | Upload, replace and release Metal images during the iOS event callback | pkg/ui | not filed |
-| `ui-ios-text-clipboard` | Read and write text on an active UIKit surface | pkg/ui | not filed |
-| `ui-ios-field-edits` | Route UIKit commits and marked text into the current single-line field | pkg/ui + migration | not filed |
-| `ui-ios-field-paste` | Normalize pasted lines, retain touch origin and present native edit actions and handles. Based on `ui-ios-field-edits`. | pkg/ui + migration | #3952 |
-| `ui-field-hints` | Separate the empty-state hint from the accessible name of ordinary fields | pkg/ui | #533 |
-| `ui-ios-keyboard-traits` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
+| Branch | Merge into | What it adds | Touches | Upstream issue |
+|---|---|---|---|---|
+| `perf-native-step-counter` | `integration` | `std.perf.steps_spent()`, `std.perf.count_steps() { .. }` in native builds | compiler + std | #7523, filed 2026-12-26 |
+| `tree-sitter-custom-grammars` | `integration` | `bstb_from_parser_c`, `parser_set_custom_scanner`, `apps/ts-corpus` | pkg + apps | not filed |
+| `perf-heap-live-counter` | `integration` | `std.perf.heap_live_bytes()`, `heap_live_blocks()` | std only | not filed, upstream #2912 is related |
+| `pure-ui-tests` | `ui-integration` | `ui.Headless` sessions and `Tape.replay` / `replay_with` for cacheable UI tests | pkg/ui + docs + lint config | #10874, filed 2026-12-28 |
+| `mut-layer-params` | `integration` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | not filed |
+| `ui-ios-images` | `ui-integration` | Upload, replace and release Metal images during the iOS event callback | pkg/ui | not filed |
+| `ui-ios-text-clipboard` | `ui-integration` | Read and write text on an active UIKit surface | pkg/ui | not filed |
+| `ui-ios-field-edits` | `ui-integration` | Route UIKit commits and marked text into the current single-line field | pkg/ui + migration | not filed |
+| `ui-ios-field-paste` | `ui-integration` | Normalize pasted lines, retain touch origin and present native edit actions and handles. Based on `ui-ios-field-edits`. | pkg/ui + migration | #3952 |
+| `ui-field-hints` | `ui-integration` | Separate the empty-state hint from the accessible name of ordinary fields | pkg/ui | #533 |
+| `ui-ios-keyboard-traits` | `ui-integration` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
 
-`ui-integration` combines the UI rows for consumers on the pinned compiler. Rebuild it from `local` after a sync by merging `pure-ui-tests` and the six `ui-*` features above in table order with `--no-ff`. Keep compiler and std changes out. When rebasing the stack, record the old `ui-ios-field-edits` tip before moving it, then rebase only the paste commits onto its new tip. Inspect that branch with `git diff ui-ios-field-edits...ui-ios-field-paste`.
+The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. A row stays when its owner starts another fix. Only a tested handoff makes a new commit eligible. Keep changing commit IDs and owner assignments in the batch conversation.
+
+`ui-integration` serves consumers on the pinned compiler. Keep compiler and std changes out. When rebasing the stack, record the old `ui-ios-field-edits` tip before moving it, then rebase only the paste commits onto its new tip. Inspect that branch with `git diff ui-ios-field-edits...ui-ios-field-paste`.
 
 Only on `integration` (found again with the command in the `fork-sync` skill): two tests in `pkg/tree_sitter/growth_tests.blood` that need tree-sitter together with a counter.
 
@@ -69,21 +71,21 @@ Use that binary wherever this file or the skill says `blood-dev`.
 5. Run the tests that reach the change, `blood check`, `blood lint` (no findings of our own), `blood-dev ci ratchet-diff --base local --ratchet lint --scope std --scope compiler --include-advice`, and `BASE_REF=local blood-dev kaizen --strict`. A runtime or allocator change also runs its tests under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
 6. Commit on the feature branch. Local commits in the assigned role need no extra permission.
 
-**Hand off in your final reply.** Say **ready** only after the gate passes and the worktree is clean. Include the branch, full commit (`git rev-parse HEAD`), base and dependencies, proposed table row, commands and results. Otherwise say **blocked** and explain what remains. Further edits require a fresh handoff.
+**Hand off in your final reply.** Say **ready** only after the gate passes and the worktree is clean. Include the branch, full commit (`git rev-parse HEAD`), base and dependencies, proposed table row with merge target, commands and results. Otherwise say **blocked** and explain what remains. You still own the implementation if the integrator finds a conflict. Further edits require a fresh handoff.
 
 ## Changing the rules
 
 The integrator edits rules, skills and table rows only on `local`. Use its clean worktree or create one with `git worktree add <path> local`. Regenerate the Codex copy as described above, commit, then merge `local` into `integration` from the main checkout. A rules-only merge needs no compiler rebuild.
 
-For table-only edits or while workers are active, defer feature rebases as a group until the next sync. Otherwise, record `old=$(git rev-parse local)` and the old tips of stacked parents before editing. After committing, rebase each feature with `git rebase --onto local "$old" <branch>`, following the worktree and dependency rules in step 3 of `fork-sync`.
+For table-only edits or while workers are active, defer feature rebases as a group until the next sync. Otherwise, record `old_local=$(git rev-parse local)` and the old tips of stacked parents before editing. After committing, rebase each feature in its linked worktree following step 3 of `fork-sync`.
 
 ## Integrating a batch
 
-1. Account for every assigned bug. Set aside blocked fixes and their dependants. Check `git rev-parse <branch>` against each handoff. If the tip moved, get fresh results. For an independent fix with no report, run the branch gate yourself after the worker finishes.
+1. Read the table with `git show local:AGENTS.local.md` and collect the handoffs. Check `git rev-parse <branch>` against each one. If the tip moved, get fresh results. For an independent fix with no report, run the branch gate yourself in its worktree after the worker finishes.
 2. Review `git log --oneline local..<tested-sha>` for each fix. If it brings in unrelated work or a different upstream base, return it to the worker before merging. Register the ready branches together on `local` (see “Changing the rules”).
-3. Keep the existing merges on `integration`. From its clean checkout, merge the ready commits in table order, dependencies first. Use `git merge --no-ff -m "Merge <branch> into integration" <tested-sha>`. Worker branches can stay checked out elsewhere. Group UI rows by merging them with `--no-ff` in the clean `ui-integration` worktree, testing with the seed, then merging that verified tip once into `integration`.
-4. Preserve both fixes when resolving conflicts. Run `blood check` and the affected tests with a compiler that understands the merged code. Send single-feature corrections back to their branch for another gate. Commit tests that require several features separately on the combined branch.
-5. Verify `git merge-base --is-ancestor <tested-sha> integration` for every accepted commit. Run `BASE_REF=local blood-dev kaizen --strict`. Once the whole batch passes, build and install **once** from `integration` with the pinned seed on `PATH`.
+3. Keep existing merges. In each target's clean checkout, merge ready commits in table order, dependencies first. Use `git merge --no-ff -m "Merge <branch> into <target>" <tested-sha>`. Worker branches stay in their worktrees. Test `ui-integration` with the seed before merging its verified commit into `integration` with `--no-ff`.
+4. Run `blood check` and the affected tests with a compiler that understands the merged code. Follow “Conflict feedback” below for conflicts and failures. Commit tests that require several features separately on the combined branch.
+5. Account for every table row. Verify `git merge-base --is-ancestor <tested-sha> integration` for each accepted fix and repeat against `ui-integration` for its rows. Check current tips too. Report a newer pending tip separately from a missing feature. Run `BASE_REF=local blood-dev kaizen --strict`. Once the batch passes, build and install **once** from `integration` with the pinned seed on `PATH`.
 
    ```sh
    T=~/.blood/toolchains/integration
@@ -95,6 +97,13 @@ For table-only edits or while workers are active, defer feature rebases as a gro
 6. Put `$T` first on `PATH` and run every feature's tests, including the new regressions and combined tests (see step 7 of `fork-sync`). Report the integrated SHA, which fixes it includes, any omissions and whether the installed build passed.
 
 A project outside this repo depends on a package of ours with `source: .Git { url: "file:///Volumes/thundy/Projects/lang/blood", branch: "integration", path: "pkg/<name>" }`, and needs `blood pkg update` after `integration` changes.
+
+## Conflict feedback
+
+- **Integrator.** Record the target and incoming commits, conflicting paths and the behavior in question. For a test failure include the command and failure. Give this feedback to the implementation owner, involving both owners when fixes interact. For independent conversations, include the feedback by branch in the handoff so it can reach the right agent.
+- **Mechanical overlaps** such as two appended tests can be resolved in the merge by keeping both and checking the result. Report the resolution to the owners. If behavior is unclear, capture `git rev-parse HEAD MERGE_HEAD` and `git diff --name-only --diff-filter=U`, then `git merge --abort` for that merge. Hold the fix and its dependants while unrelated fixes proceed.
+- **Implementation owner.** Reproduce the conflict with `git merge-tree --write-tree <target-sha> <incoming-sha>` from your own worktree. Keep combined branches out of feature history. Fix your branch, rerun its gate and hand back a fresh tested commit. If the resolution only makes sense in combination, explain the intended behavior and regression test to the integrator.
+- **Integrator.** Retry against the current target with the new handoff or the agreed merge resolution. Rerun the affected tests and verify inclusion before marking the fix integrated.
 
 ## Syncing with upstream
 

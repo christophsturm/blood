@@ -13,9 +13,9 @@ Work through the steps in order and keep a checklist. Stop and report, without g
 
 ## 1. Before changing anything
 
-Run `git worktree list` and `git -C <path> status --short --branch` for each affected checkout. Wait for workers to hand off their branches before moving any shared refs. A clean checkout can still be in use. Compare `git branch --no-merged integration` with the table and handoffs. Leave unfinished work out of the rebuild. Never force a branch out of another worktree or stash someone else's edits.
+Use “Branches required in integration” on `local` as the sole list of features and merge targets. Run `git worktree list` and `git -C <path> status --short --branch` for each affected checkout. A clean checkout can still be in use. Wait for workers to hand off their branches before moving shared refs. Reconcile `git branch --no-merged integration` with the table and owners. Flag missing branches or pending changes before rebuilding so a listed fix cannot silently disappear. Never force a branch out of another worktree or stash someone else's edits.
 
-Run each operation in the worktree that holds its branch. For example, if `local` has its own checkout, run step 2 there. Return to the main checkout for `integration`. For a rebuild without an upstream sync, use the current seed, record the combined branches' commits below and continue at step 4. Skip the fetch and rebases.
+Keep the primary checkout on `integration`. Use linked worktrees for `local`, the feature branches and `ui-integration`. For a branch without a checkout use `git worktree add <path> <branch>`. For a rebuild without an upstream sync, use the current seed, record the combined branches' commits below and continue at step 4. Skip the fetch and rebases.
 
 ```sh
 git status --short                       # must be empty; commit or ask if not
@@ -39,8 +39,9 @@ Feature commits arrive through merges. The non-merge commits on each first-paren
 
 ## 2. Move `dev` and `local`
 
+In the `local` worktree, confirm that `dev` can fast-forward and is free before moving it.
+
 ```sh
-git checkout local
 git branch -f dev origin/dev
 git rebase dev local
 ```
@@ -55,13 +56,13 @@ Read upstream's new `AGENTS.md` once: a changed gate or rule there may need a ma
 
 ## 3. Rebase the feature branches
 
-Process one branch at a time in table order. Check `git log --oneline "$old_local"..<branch>` before replaying it. If a branch was rebased separately, identify its actual old base so you replay only its own commits. For a branch already checked out, use `git -C <path> rebase --onto local "$old_local"` in its idle worktree. For an unoccupied branch, use the command below. Run the gate in the checkout containing the rebased branch.
+Process one branch at a time in table order. Check `git log --oneline "$old_local"..<branch>` before replaying it. If a branch was rebased separately, substitute its actual old base so you replay only its own commits. Rebase and gate the branch in its own idle worktree.
 
 ```sh
-git rebase --onto local "$old_local" <branch>
+git -C <path> rebase --onto local "$old_local"
 ```
 
-For a stacked fix, substitute its new parent and the parent's recorded old tip in either form. In particular, rebase `ui-ios-field-paste` with `--onto ui-ios-field-edits "$old_edits"` after moving `ui-ios-field-edits`.
+For a stacked fix, substitute its new parent and the parent's recorded old tip. In particular, rebase `ui-ios-field-paste` with `--onto ui-ios-field-edits "$old_edits"` after moving `ui-ios-field-edits`.
 
 Use `--onto` with the recorded commit, not a plain `git rebase local`: `local` was rewritten, and a plain rebase would try to replay its old commits. Check `git status` after each one: a loop over branches keeps going after a conflict and hides it. Resolve by keeping upstream's new shape and re-adding our part. Seen so far, all in `perf-native-step-counter`:
 
@@ -84,11 +85,11 @@ Lint prints upstream's own findings too. To see whether any are ours, use `ratch
 
 ## 5. Recreate the combined branches
 
-In the `ui-integration` checkout, rebuild that branch from `local` with the UI rows in table order as described in `AGENTS.local.md`. Replay its own commits from step 1 and test it with the seed. Then in the main checkout, include that verified branch once in place of its individual UI rows. This carries the combined UI tests into `integration`.
+Rebuild `ui-integration` from `local` with the rows targeting it in table order using `--no-ff`. Replay its own commits from step 1 and test it with the seed. In the primary checkout, merge the direct `integration` rows and the verified UI group once each. Follow “Conflict feedback” in `AGENTS.local.md` for both targets. Return implementation questions to their owners before retrying.
 
 ```sh
 git checkout -B integration local
-git merge --no-ff <branch>               # one at a time, in table order
+git merge --no-ff <tested-sha>           # one at a time, in table order
 git cherry-pick <commits recorded for integration in step 1>
 ```
 
@@ -97,7 +98,7 @@ Conflicts that come back every time when `perf-heap-live-counter` is merged afte
 - Both branches add a counter to the same line in `docs/guide/perf.md`. Keep both names within the page limit.
 - Both branches append tests to `std/perf_tests.blood`. Keep both sets and restore the `}` and blank line after the last step test. Before committing the merge, run `blood check std/perf_tests.blood` with the compiler built from the rebased step-counter branch in step 4. The seed lacks the step intrinsic and the previous integration compiler may predate upstream manifest changes.
 
-Verify `git merge-base --is-ancestor <branch> integration` for every gated branch, then run `BASE_REF=local blood-dev kaizen --strict` on `integration`.
+Verify `git merge-base --is-ancestor <tested-sha> integration` for every row in the table and repeat against `ui-integration` for its rows. Report any missing or changed tips. Run `BASE_REF=local blood-dev kaizen --strict` on `integration`.
 
 ## 6. Rebuild and install
 
