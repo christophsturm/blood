@@ -395,8 +395,9 @@ priv fn layer_op_state(
         for p in 0..base {
             if layer_param_state_index(sig_state, p) is Option.Some {
                 let pty = annotation(op_ctx, mut s, sn_param_ty(layer_params[p]), at)?
-                let lid = new_user_local(mut s, pty, blood.Binder.View, Option.Some { value: p.to_u32() })
-                scope.push(Binding { name: blood.codec.expr_local_name(p), local: lid, binder: blood.Binder.View })
+                let pbinder: blood.Binder = if layer_params[p].binder is std.meta.Binder.Mut { blood.Binder.Mut } else { blood.Binder.View }
+                let lid = new_user_local(mut s, pty, pbinder, Option.Some { value: p.to_u32() })
+                scope.push(Binding { name: blood.codec.expr_local_name(p), local: lid, binder: pbinder })
                 live_params += 1u64
             }
         }
@@ -405,10 +406,36 @@ priv fn layer_op_state(
             let lid = new_user_local(mut s, st_ty, blood.Binder.View, op_ctx.pres_locals.layer_let_at(k))
             scope.push(Binding { name: blood.codec.expr_local_name(base + k), local: lid, binder: blood.Binder.View })
         }
+        let guard_lid: Option<u32> = if blood.layer_state_has_guard(sig_state) {
+            let u8_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 8 }, at)?
+            Option.Some(new_local(mut s, u8_ty, blood.Binder.Mut))
+        } else { Option.None }
+        let guard_count: u64 = if guard_lid is Option.Some { 1u64 } else { 0u64 }
         for j in 0..explicit {
             scope.push(Binding { name: blood.codec.expr_local_name(base + state.len() + j), local: j.to_u32(), binder: s.b.g.locals.rows[j].binder })
         }
-        stage_params(mut s, explicit + live_params + state.len())
+        stage_params(mut s, explicit + live_params + state.len() + guard_count)
+        if guard_lid is Option.Some(glid) {
+            let u8_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 8 }, at)?
+            let bool_ty = ty(mut s, blood.TyNode.Bool, at)?
+            let gp = s.b.local(blood.Ordinal.of(glid.to_u64()))?
+            let cur_t = s.b.read(gp, blood.cfg.Use.View)?
+            let zero_t = s.b.pure(u8_ty, blood.cfg.Scalar.Lit { bits: 0u64 }, [])?
+            let active_t = s.b.pure(bool_ty, blood.cfg.Scalar.Binary { op: std.meta.BinOp.Ne }, [blood.cfg.Arg.Temp { temp: cur_t }, blood.cfg.Arg.Temp { temp: zero_t }])?
+            let trap_bb = s.b.new_block()
+            let ok_bb = s.b.new_block()
+            s.b.end(blood.cfg.Term.Branch { cond: active_t, yes: trap_bb, no: ok_bb })?
+            s.b.enter(trap_bb)?
+            s.b.end(blood.cfg.Term.Trap { kind: compiler.BirTrapKind.AssertionFailed })?
+            s.b.enter(ok_bb)?
+            let one_t = s.b.pure(u8_ty, blood.cfg.Scalar.Lit { bits: 1u64 }, [])?
+            let _ = s.b.emit(blood.cfg.Op.Fill { dst: gp, src: one_t })?
+            let dscope = s.b.begin_defer()
+            let dgp = s.b.local(blood.Ordinal.of(glid.to_u64()))?
+            let dz = s.b.pure(u8_ty, blood.cfg.Scalar.Lit { bits: 0u64 }, [])?
+            let _ = s.b.emit(blood.cfg.Op.Fill { dst: dgp, src: dz })?
+            let _ = s.b.end_defer(dscope)?
+        }
         stage_scoped(op_ctx, mut s, body, scope)?
     } else { stage_body(op_ctx, mut s, body)? }
     s

@@ -647,6 +647,65 @@ pub const LANG_ITEMS: [str; 9] = [
 /// Whether `word` is one of `LANG_ITEMS`.
 pub fn lang_item_known(word: str) -> bool { for w in LANG_ITEMS { if w == word { break true } } else { false } }
 
+pub const LAYER_ACTIVE_GUARD_NAME: str = "@active"
+
+pub fn layer_state_is_guard(f: SigStateField) -> bool {
+    f.name == LAYER_ACTIVE_GUARD_NAME && f.init is Option.None
+}
+
+pub fn layer_state_has_guard(state: Vec<SigStateField>) -> bool {
+    state.len() != 0 && layer_state_is_guard(state[state.len() - 1])
+}
+
+/// The constructor parameter index carried by a retained parameter slot in `SigNode.Layer.state`
+/// (`name` is `"param N"` and `init` is `None`); `None` for a `let` field or active guard.
+pub fn layer_state_param_index(f: SigStateField) -> Option<u64> {
+    let n = f.name.len
+    if f.init is Option.Some || n < 7 || n > 16 || !f.name.starts_with("param ") { return Option.None }
+    let d0 = f.name.byte(6)
+    if d0 < '0' || d0 > '9' || (n > 7 && d0 == '0') { return Option.None }
+    let idx: u64 = (d0 - '0').to_u64()
+    for i in 7..n {
+        let b = f.name.byte(i)
+        if b < '0' || b > '9' { return Option.None }
+        idx = idx * 10 + (b - '0').to_u64()
+    }
+    Option.Some(idx)
+}
+
+pub fn layer_state_param_count(state: Vec<SigStateField>) -> u64 {
+    let count: u64 = 0
+    for f in state {
+        if layer_state_param_index(f) is Option.Some { count += 1u64 } else { break }
+    }
+    count
+}
+
+pub fn layer_state_let_count(state: Vec<SigStateField>) -> u64 {
+    let pcount = layer_state_param_count(state)
+    let guard: u64 = if layer_state_has_guard(state) { 1u64 } else { 0u64 }
+    if state.len() >= pcount + guard { state.len() - pcount - guard } else { 0u64 }
+}
+
+pub fn layer_has_mut_param(params: Vec<SigParam>) -> bool {
+    for p in params {
+        if p.binder is Binder.Mut { return true }
+    }
+    false
+}
+
+/// Parameter convention for state slot `fi` of a `SigNode.Layer`: `Binder.Mut` for retained `mut`
+/// constructor parameters and the synthetic `@active` re-entrancy guard, `Binder.View` otherwise.
+pub fn layer_state_field_binder(params: Vec<SigParam>, state: Vec<SigStateField>, fi: u64) -> Binder {
+    if fi >= state.len() { return Binder.View }
+    let f = state[fi]
+    if layer_state_is_guard(f) { return Binder.Mut }
+    match layer_state_param_index(f) {
+        Option.Some(p) if p < params.len() && params[p].binder is Binder.Mut => Binder.Mut
+        _ => Binder.View
+    }
+}
+
 pub fn layer_has_state(sig: Sig) -> bool {
     match sig.node { SigNode.Layer { state, .. } => state.len() != 0, _ => false }
 }

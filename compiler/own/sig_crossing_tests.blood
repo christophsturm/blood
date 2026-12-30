@@ -1813,7 +1813,7 @@ priv fn sct_slot_splice_cfg(move evs: Vec<blood.Evidence>, move site_evs: Vec<bl
     g
 }
 
-test "ty_plain_state: requires implicit Copy and rejects owners, affine, params, borrows, raw pointers, and shells" {
+test "ty_plain_state: allows pure values and heap owners, rejects linear, interior_mut, params, borrows, raw pointers, and shells" {
     assert tt_derived_origin("std.ffi", "Ptr") == blood.STD_FFI_PTR_ORIGIN
     assert tt_derived_origin("std.ffi", "MutPtr") == blood.STD_FFI_MUT_PTR_ORIGIN
     assert tt_derived_origin("std.ffi", "CFn") == blood.STD_FFI_CFN_ORIGIN
@@ -1960,8 +1960,8 @@ test "ty_plain_state: requires implicit Copy and rejects owners, affine, params,
     let types = blood.Types { nodes }
     let grants = TypeGrants { def_hash: blood.zero_hash(), copy_params: [true], clone_params: [true], linear_params: [] }
     let memo = type_memo_new()
-    for i in 0..13 { assert ty_plain_state(grants, types, env, mut memo, 0, sct_ty(i)) }
-    for i in 13..36 { assert !ty_plain_state(grants, types, env, mut memo, 0, sct_ty(i)) }
+    for i in 0..17 { assert ty_plain_state(grants, types, env, mut memo, 0, sct_ty(i)) }
+    for i in 17..36 { assert !ty_plain_state(grants, types, env, mut memo, 0, sct_ty(i)) }
     // Out-of-range home or TyId fails closed.
     assert !ty_plain_state(grants, types, env, mut memo, 99u32, sct_ty(0))
     assert !ty_plain_state(grants, types, env, mut memo, 0u32, sct_ty(99))
@@ -1973,7 +1973,7 @@ test "ty_plain_state: requires implicit Copy and rejects owners, affine, params,
     // `layer_state_params_plain` shares the exact same predicate.
     let g_ok = sct_cfg(types.nodes.clone(), [], [], 0)
     g_ok.header.param_count = 2u32
-    blood.Column.append(mut g_ok.locals, blood.cfg.CfgLocal { ty: sct_ty(13), binder: blood.Binder.Move })
+    blood.Column.append(mut g_ok.locals, blood.cfg.CfgLocal { ty: sct_ty(17), binder: blood.Binder.Move })
     blood.Column.append(mut g_ok.locals, blood.cfg.CfgLocal { ty: sct_ty(6), binder: blood.Binder.View })
     assert layer_state_params_plain(g_ok, env, 1u64)
     assert !layer_state_params_plain(g_ok, env, 0u64)
@@ -2044,10 +2044,11 @@ test "cfg_has_elided_nonplain_layer_state: inspects Callee.Slot splice evidence 
     assert !cfg_has_elided_nonplain_layer_state(g_copy, env) && sg_spliced_state_plain(g_copy, env, sigs_no_copy)
     let g_wrap_ok = sct_slot_splice_cfg([sct_wired(6, []), blood.Evidence.Impl { slot: blood.SlotPath { slots: [9] }, args: [], inner: [e0] }], [e1])
     assert !cfg_has_elided_nonplain_layer_state(g_wrap_ok, env) && sg_spliced_state_plain(g_wrap_ok, env, sigs_ok)
-    // Affine, Ptr, ambient-cap, missing-inner, non-provider (struct/service/non-structural trait),
+    let g_affine_ok = sct_slot_splice_cfg([sct_wired(7, [])], [e0])
+    assert !cfg_has_elided_nonplain_layer_state(g_affine_ok, env) && sg_spliced_state_plain(g_affine_ok, env, sigs_ok)
+    // Ptr, ambient-cap, missing-inner, non-provider (struct/service/non-structural trait),
     // structural trait with non-empty inner, and open Bound fail closed.
     let bad_evs: Vec<Vec<blood.Evidence>> = [
-        [sct_wired(7, [])],
         [sct_wired(8, [])],
         [sct_wired(10, [])],
         [sct_wired(9, [])],

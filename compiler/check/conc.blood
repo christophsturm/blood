@@ -337,20 +337,31 @@ priv fn conc_scope(env: Env, mut s: State, r: Request, limit: Option<u64>, body:
 /// Covers stateless `defer`/`errdefer`, scalar state copied by `snapshot_bits`, and aliased
 /// `@interior_mut` view parameters across direct, helper, transitive-layer, `assert`, nested-`fork`,
 /// and deferred uses, while leaving unused providers and inner `provide`s inside the `fork` allowed.
+priv fn c_provider_has_mut_param(env: Env, p: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
+    nominal_sig_view(env, p, at)?.node is blood.SigNode.Layer { params, .. } && blood.layer_has_mut_param(params)
+}
+
 priv fn c_block_inner_providers(
-    env: Env, mut s: State, r: Request, frame_l: u32, at: blood.Site,
+    env: Env, mut s: State, r: Request, frame_l: Option<u32>, at: blood.Site,
 ) fails { blood.Unsupported } {
     let depth = r.provided.len()
     let saved = s.elab.blocked.len()
     errdefer { s.elab.blocked.truncate(saved) }
     for i in 0..depth {
-        let .Some(sf) = r.provided[i].scope_frame else { continue }
-        if sf != frame_l { continue }
         let p = r.provided[i].path
-        if !provide_is_stateful(env, p, at)? { continue }
+        let has_mut = c_provider_has_mut_param(env, p, at)?
+        let in_scope = match (r.provided[i].scope_frame, frame_l) {
+            (.Some(sf), .Some(fl)) => sf == fl && provide_is_stateful(env, p, at)?
+            _ => false
+        }
+        if !has_mut && !in_scope { continue }
         let row_name = provide_row_name(env, p)
         let label = if row_name != "" { "`$row_name`" } else { "this layer" }
-        let msg = "a `fork` body cannot use stateful or cleanup-bearing layer $label from a `provide` inside its enclosing `scope`, because the `provide` may exit before the task is joined: move `provide` outside `scope`, or wrap the `fork` in an inner `scope` inside `provide`"
+        let msg = if has_mut {
+            "a `fork` or concurrent arm cannot inherit `mut`-capturing layer $label, because concurrent tasks would alias its mutable state: provide a fresh layer inside the task, or share state explicitly through `Mutex<T>` / `Atomic<T>`"
+        } else {
+            "a `fork` body cannot use stateful or cleanup-bearing layer $label from a `provide` inside its enclosing `scope`, because the `provide` may exit before the task is joined: move `provide` outside `scope`, or wrap the `fork` in an inner `scope` inside `provide`"
+        }
         let diag = blood.Diag { code: .ServiceWiring, site: at, args: [.Word(msg)] }
         let id = s.elab.reach_blocks.len().to_u32()
         s.elab.reach_blocks.push(ReachBlock { depth, index: i, layer: p.clone(), diags: [diag], kind: .ForkScope })
@@ -413,7 +424,7 @@ priv fn conc_fork(
     let token = new_view_local(mut s, tc.token_ty)
     c_set(env, mut s, token, inherited)?
     let saved_blocked = s.elab.blocked.len()
-    c_block_inner_providers(env, mut s, r, frame_l, at)?
+    c_block_inner_providers(env, mut s, r, Option.Some(frame_l), at)?
     let (body_n, raised, h) = {
         defer { s.elab.blocked.truncate(saved_blocked) }
         c_isolated(env, mut s, child(r, body, Option.None), tc, token, tc.unit_ty, false)?
@@ -696,7 +707,13 @@ priv fn conc_multi(env: Env, mut s: State, r: Request, arms: Vec<std.meta.Expr>,
     for i: u64 in 0..arms.len() {
         let o = arms[i]
         let id = c_open_task(mut s, tc, o)?; s.bodies[id.to_u64()].conc_arm = true
-        let (n, errs, h) = c_isolated(env, mut s, child(r, arms[i], win_ty), tc, tok_l, tc.unit_ty, false)?; let t = known_ty(mut s, n, site(arms[i]))?
+        let saved_blocked = s.elab.blocked.len()
+        c_block_inner_providers(env, mut s, r, Option.None, site(o))?
+        let (n, errs, h) = {
+            defer { s.elab.blocked.truncate(saved_blocked) }
+            c_isolated(env, mut s, child(r, arms[i], win_ty), tc, tok_l, tc.unit_ty, false)?
+        }
+        let t = known_ty(mut s, n, site(arms[i]))?
         if is_race {
             if win_ty is .Some(w) { let _ = expect_node(env, mut s, n, w, site(o), blood.Code.TypeMismatch)? }
             else if !ty_is_never(s.b.g.types, t) { win_ty = .Some(t) }

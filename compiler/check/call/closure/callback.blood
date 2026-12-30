@@ -50,6 +50,7 @@ pub fn callback_invoke(env: Env, mut s: State, r: Request, name: str, args: Vec<
     }
     let is_param = i < params.len()
     if i >= s.b.g.locals.rows.len() { fail missing(at, blood.Construct.Malformed) }
+    provide_mut_borrow_check(s, r, i.to_u32(), at)?
     let callee_ty = known_local_ty(mut s, i.to_u32(), at)?
     if foreign_cfn_arg(env.sigs, s.b.g.types, callee_ty) is .Some((cfn_slot, cfn_inner))
         && provide_row_trusted(env, cfn_slot, true)

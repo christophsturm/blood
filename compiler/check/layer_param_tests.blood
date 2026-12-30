@@ -99,10 +99,20 @@ test "layer_state_param helpers parse only canonical retained param slots" {
     assert layer_param_state_index(st, 2) == Option.Some(1)
 }
 
-test "layer constructor params accept view and move, refuse mut, and lay out retained state before lets" {
-    assert lp_verdict("layer L(seed: u64): Clock { fn read(delta: u64) -> u64 { seed + delta } }") == "accepted"
-    assert lp_verdict("layer L(move seed: u64): Clock { fn read(delta: u64) -> u64 { seed + delta } }") == "accepted"
-    assert lp_verdict("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { delta } }") == "layer_captures_borrow"
+test "layer constructor params accept view, move, and mut, and lay out retained state before lets" {
+    assert lp_verdict("layer L(seed: u64): Clock { fn read(delta: u64) -> u64 { delta + seed } }") == "accepted"
+    assert lp_verdict("layer L(move seed: u64): Clock { fn read(delta: u64) -> u64 { delta + seed } }") == "accepted"
+    assert lp_verdict("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { seed += delta; seed } }") == "accepted"
+    // mut param adds a trailing 1-byte @active re-entrancy guard slot; op receives both as Binder.Mut.
+    let dm = lp_draft("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { seed += delta; seed } }")?
+    let em = lp_env(dm.def)
+    let sm = sig_of(dm.def, em)?
+    let stm = blood.layer_state_fields(sm)
+    assert stm.len() == 2 && stm[0].name == "param 0" && stm[1].name == blood.LAYER_ACTIVE_GUARD_NAME
+    let cm = check(dm, em)?
+    assert cm.ops.len() == 1 && cm.ops[0].header.param_count == 3
+    assert cm.ops[0].locals.rows[1].binder is blood.Binder.Mut && cm.ops[0].locals.rows[2].binder is blood.Binder.Mut
+    assert cm.ops[0].blocks.rows.any(|b| b.term is blood.cfg.Term.Trap)
     // view param + let step: retained param is at state[0], let at state[1]; op gets explicit + 2 views.
     let d1 = lp_draft("layer L(seed: u64): Clock { let b: u64 = bump(seed); fn read(delta: u64) -> u64 { b + seed + delta } }")?
     let e1 = lp_env(d1.def)
@@ -858,4 +868,104 @@ pub fn bad(${param}) -> u64 { provide { ${prov} } { Clock.read(0u64) } }
 """
         assert lsb_link_status(std_files, src, "app.bad") == want
     }
+}
+
+test "mut layer params mutate caller state across calls and unwinds and reject aliasing, double-borrow, re-entry, and shareable" {
+    let std_files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let base = """
+namespace app;
+pub struct Boom {}
+pub service Counter {
+    fn inc(d: u64) -> u64
+    fn fail_after(d: u64) -> u64 fails { Boom }
+    fn with_cb(f: () -> u64) -> u64
+}
+pub layer LocalCounter(mut n: u64): Counter {
+    fn inc(d: u64) -> u64 {
+        n += d
+        n
+    }
+    fn fail_after(d: u64) -> u64 fails { Boom } {
+        n += d
+        fail Boom {}
+    }
+    fn with_cb(f: () -> u64) -> u64 {
+        n += 1u64
+        f()
+    }
+}
+pub fn bump_twice() -> u64 needs { Counter } {
+    let a = Counter.inc(2u64)
+    let b = Counter.inc(3u64)
+    a + b
+}
+"""
+    // Normal mutation across multiple direct calls, helper calls, and fail/? unwinds.
+    let ok = """
+${base}
+pub struct Log { pub total: u64, pub tag: str }
+pub service Recorder { fn push(d: u64, move label: str) -> u64 }
+pub layer LocalRecorder(mut log: Log): Recorder {
+    fn push(d: u64, move label: str) -> u64 {
+        log.total += d
+        log.tag = move label
+        log.total
+    }
+}
+pub fn entry() -> u64 {
+    let n: u64 = 10u64
+    let sum = provide { LocalCounter(mut n) } {
+        let a = Counter.inc(1u64)
+        let b = bump_twice()
+        let _ = Counter.fail_after(100u64) catch { Boom => 0u64 }
+        let c = Counter.inc(4u64)
+        a + b + c
+    }
+    let log = Log { total: 0u64, tag: "init" }
+    let logged = provide { LocalRecorder(mut log) } {
+        let _ = Recorder.push(3u64, "first-heap-owned-string-over-23-bytes")
+        Recorder.push(4u64, "second")
+    }
+    // n: 10 -> 11 -> 13 -> 16 -> 116 (survives fail) -> 120; sum: 11 + (13+16) + 120 = 160
+    // logged == 7, log.total == 7, log.tag.len == 6 ("second")
+    sum * 100000u64 + n * 100u64 + logged + log.total + log.tag.len
+}
+"""
+    assert lsb_link_status(std_files, ok, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok, "app.entry", 500000)? == 16012020u64
+
+    // Direct read, write, defer read, closure read, duplicate capture, and nested provide are refused.
+    let bad_read = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { let _ = Counter.inc(1u64); n } }\n"
+    let bad_write = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { n = 9u64; Counter.inc(1u64) } }\n"
+    let bad_defer = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { defer { let _ = n }; Counter.inc(1u64) } }\n"
+    let bad_closure = "${base}\nfn call_it(f: () -> u64) -> u64 { f() }\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { call_it() { n } } }\n"
+    let bad_double = """
+${base}
+pub service Other { fn get() -> u64 }
+pub layer OtherL(mut m: u64): Other { fn get() -> u64 { m } }
+pub fn bad() -> u64 {
+    let n: u64 = 0u64
+    provide { LocalCounter(mut n), OtherL(mut n) } { Counter.inc(1u64) + Other.get() }
+}
+"""
+    let bad_reenter = """
+${base}
+pub fn bad() -> u64 {
+    let n: u64 = 0u64
+    provide { LocalCounter(mut n) } { Counter.with_cb() { Counter.inc(1u64) } }
+}
+"""
+    let bad_shareable = """
+namespace app;
+pub shareable service SharedCounter { fn inc() -> u64 }
+pub layer BadShared(mut n: u64): SharedCounter { fn inc() -> u64 { n += 1u64; n } }
+pub fn bad() -> u64 { 0u64 }
+"""
+    assert lsb_link_status(std_files, bad_read, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_write, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_defer, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_closure, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_double, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_reenter, "app.bad").starts_with("rej:")
+    assert lsb_link_status(std_files, bad_shareable, "app.BadShared") == "rej:layer_service_mismatch:app.BadShared"
 }

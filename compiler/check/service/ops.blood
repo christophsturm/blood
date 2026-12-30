@@ -174,7 +174,6 @@ pub fn layer_ops_subject(
     let owners: Vec<u64> = []
     let layer_needs: Vec<blood.SlotPath> = []
     if ctx.own.node is blood.SigNode.Layer { services, self_ty, params, needs, routes, .. } {
-        layer_state_refused(params, at)?
         if self_ty is .Some { fail missing(at, blood.Construct.Layer) }
         layer_shareable_refused(ctx, services, needs, at)?
         service_slots = services.clone()

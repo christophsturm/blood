@@ -349,7 +349,7 @@ pub fn forward_call(env: blood.Sigs, evs: Vec<blood.Evidence>, call: Op, target:
     if args.len() < explicit || args.len() - explicit != total { fail cfg_malformed() }
     if seen_lookup(seen, blood.Ordinal.index(target.receiver)) is .None { fail cfg_malformed() }
     for i in explicit..args.len() {
-        if !(conventions[i] is .View) { fail cfg_malformed() }
+        if !(conventions[i] is .View | .Mut) { fail cfg_malformed() }
     }
     let sub_seen = seen_new()
     let sub_layout = EvidenceLayout {}

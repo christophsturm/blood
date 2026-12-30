@@ -53,7 +53,37 @@ priv fn provide_param_bind_view(env: Env, mut s: State, r: Request, n: u32, pty:
     id
 }
 
-priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target, p: blood.SigParam, arg: std.meta.CallArg, param: u64, pty: blood.TyId, arg_at: blood.Site) -> u32 fails { blood.Rejected, blood.Unsupported } {
+priv fn provide_root_local(s: State, lid: u32) -> u32 {
+    let at: blood.LocalId = blood.Ordinal.of(lid.to_u64())
+    if s.b.alias_of(at) is Option.Some(place) {
+        if s.b.g.place_view(place).root is blood.cfg.Root.Local { local } {
+            return blood.Ordinal.index(local).to_u32()
+        }
+    } else if s.b.pending_alias(at) is Option.Some((origin, place)) {
+        if origin.to_u64() < s.bodies.len() {
+            if s.bodies[origin.to_u64()].b is Option.Some(body) {
+                if body.g.place_view(place).root is blood.cfg.Root.Local { local } {
+                    return blood.Ordinal.index(local).to_u32()
+                }
+            }
+        }
+    }
+    lid
+}
+
+/// Rejects direct reads, writes, moves, or duplicate borrows of a local variable that is
+/// exclusively borrowed by an enclosing `provide { L(mut x) }` layer.
+pub fn provide_mut_borrow_check(s: State, r: Request, lid: u32, at: blood.Site) fails { blood.Rejected } {
+    if r.provide_mut_borrows.len() == 0 { return }
+    let root = provide_root_local(s, lid)
+    for b in r.provide_mut_borrows {
+        if b.root_local == root {
+            fail reject(at, blood.Code.LayerCapturesBorrow, [blood.DiagArg.Word { text: "cannot access a variable while it is exclusively borrowed by an active `provide` layer: access it through the provided service, or after the `provide` block ends" }])
+        }
+    }
+}
+
+priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target, p: blood.SigParam, arg: std.meta.CallArg, param: u64, pty: blood.TyId, arg_at: blood.Site) -> (u32, Option<ProvideMutBorrow>) fails { blood.Rejected, blood.Unsupported } {
     let inf = infer_start(env, mut s, owner.sig, [], MatchSelf.Closed, arg_at)?
     let checked = call_arg_access(env, mut s, r, owner, mut inf, p, arg, param, ArgPos.Last, Option.None)?
     match p.binder {
@@ -61,10 +91,30 @@ priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target
             let val = provide_param_move_val(env, mut s, checked.value, arg, pty)?
             let id = new_local(mut s, pty, blood.Binder.Move)
             let _ = v_bind(env, mut s, id, val)?
-            id
+            (id, Option.None)
         }
-        blood.Binder.View => provide_param_bind_view(env, mut s, r, checked.value, pty, arg_at)?
-        blood.Binder.Mut => fail reject(arg_at, blood.Code.LayerCapturesBorrow, [blood.DiagArg.Word { text: LAYER_STATE_FIX }])
+        blood.Binder.View => (provide_param_bind_view(env, mut s, r, checked.value, pty, arg_at)?, Option.None)
+        blood.Binder.Mut => {
+            let Option.Some(p_node) = v_lent(env, s, checked.value) else {
+                fail reject(arg_at, blood.Code.InvalidInoutArgument, [])
+            }
+            let Option.Some(place) = v_place_of(env, mut s, p_node, VForming.Hold)? else {
+                fail reject(arg_at, blood.Code.InvalidInoutArgument, [])
+            }
+            let blood.cfg.Root.Local { local: src_local } = s.b.g.place_view(place).root else {
+                fail reject(arg_at, blood.Code.InvalidInoutArgument, [])
+            }
+            let root_id = blood.Ordinal.index(src_local).to_u32()
+            provide_mut_borrow_check(s, r, root_id, arg_at)?
+            if !s.b.is_dead() {
+                v_at(mut s, arg.value.id.to_u32())
+                let mut_site = s.b.next_use(place, blood.cfg.Use.Mut)
+                let _ = s.b.emit(blood.cfg.Op.SpliceMut { site: mut_site })?
+            }
+            let id = new_local(mut s, pty, blood.Binder.Mut)
+            s.b.alias_local(blood.Ordinal.of(id.to_u64()), place)
+            (id, Option.Some(ProvideMutBorrow { root_local: root_id, at: arg_at }))
+        }
     }
 }
 
@@ -158,7 +208,9 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
             let arg_at = site(arg.value)
             let pty = import_inst(env, mut s, owner.sig.types, owner.path, p.ty, args_subst([]), arg_at)?
             let prior_linear: Option<u64> = if param == 0 { Option<u64>.None } else { pending_linear }
-            let lid: u32 = if prior_linear is Option.Some(lp) {
+            let arg_req = r.clone()
+            arg_req.provide_mut_borrows = inner.provide_mut_borrows.clone()
+            let (lid, mut_borrow): (u32, Option<ProvideMutBorrow>) = if prior_linear is Option.Some(lp) {
                 let try_depth = s.tries.len()
                 let was_dead = s.b.is_dead()
                 let start_bb = s.b.at
@@ -171,21 +223,23 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
                 let prev_open_arms: Vec<u64> = [arms.len() for arms in s.b.open_arms]
                 s.tries.push(TryFrame { raised: [] })
                 errdefer { s.tries.truncate(try_depth) }
-                let bound_id: u32 = provide_bind_one_param(env, mut s, r, owner, p, arg, param, pty, arg_at)?
+                let bound = provide_bind_one_param(env, mut s, arg_req, owner, p, arg, param, pty, arg_at)?
                 let frame = s.tries.pop() ?? fail missing(arg_at, blood.Construct.Malformed)
                 for rp in frame.raised { raise_path(env, mut s, rp, arg_at)? }
                 if frame.raised.len() != 0 || provide_arg_exited(s, start_bb, first_block, first_op, prev_unrouted, prev_open_arms, was_dead) {
                     fail reject(arg_at, blood.Code.LinearNotConsumed, [blood.DiagArg.Word { text: "param $lp" }, blood.DiagArg.Word { text: "an argument that may fail or exit early cannot follow an earlier `move` linear parameter in a layer constructor call: evaluate this argument before the `provide`" }])
                 }
-                bound_id
+                bound
             } else {
-                provide_bind_one_param(env, mut s, r, owner, p, arg, param, pty, arg_at)?
+                provide_bind_one_param(env, mut s, arg_req, owner, p, arg, param, pty, arg_at)?
             }
             let next = inner.clone()
+            if mut_borrow is Option.Some(mb) { next.provide_mut_borrows.push(mb) }
             next.scope.push(Binding { name: layer_param_key(index, param), local: lid, binder: p.binder })
             let live = layer_param_state_index(state, param)
             if live is Option.Some(fi) {
-                next.scope.push(Binding { name: layer_state_key(index, fi), local: lid, binder: blood.Binder.View })
+                let sbinder: blood.Binder = if p.binder is blood.Binder.Mut { blood.Binder.Mut } else { blood.Binder.View }
+                next.scope.push(Binding { name: layer_state_key(index, fi), local: lid, binder: sbinder })
             }
             let sc = s.b.open_scope([blood.Ordinal.of(lid.to_u64())])
             errdefer { s.b.unwinds.truncate(sc) }
@@ -206,6 +260,18 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
         ProvideStep.Let { owner: of, field, slot } => match plan.owners[of] {
             ProvideOwner.Bound { target } => provide_run_let(env, mut s, r, inner, plan, at, index, target.path, target.sig, field, slot, here)?
             ProvideOwner.Path { path, sig } => provide_run_let(env, mut s, r, inner, plan, at, index, path, sig, field, slot, here)?
+        }
+        ProvideStep.Guard { field } => {
+            let u8_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 8 }, here)?
+            let zero = v_lit(mut s, 0u64, u8_ty, r.expr)?
+            let glid = new_local(mut s, u8_ty, blood.Binder.Move)
+            let _ = v_bind(env, mut s, glid, zero)?
+            let next = inner.clone()
+            next.scope.push(Binding { name: layer_state_key(index, field), local: glid, binder: blood.Binder.Mut })
+            let sc = s.b.open_scope([blood.Ordinal.of(glid.to_u64())])
+            errdefer { s.b.unwinds.truncate(sc) }
+            let b = provide_run(env, mut s, r, next, plan, at + 1, Option<u64>.None)?
+            provide_close_scope(env, mut s, r, sc, b)?
         }
         ProvideStep.Cleanup { owner: of, kind, call } => {
             let depth = s.b.unwinds.len()

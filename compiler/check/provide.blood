@@ -224,7 +224,6 @@ priv fn provide_name_kind(env: Env, mut s: State, e: std.meta.Expr) -> (Vec<bloo
                 }
                 fail missing(at, blood.Construct.Provide)
             }
-            layer_state_refused(params, at)?
             if self_ty is Option.Some { fail missing(at, blood.Construct.Layer) }
             if args.len() != params.len() {
                 fail reject(at, blood.Code.ArgumentArityMismatch, [blood.DiagArg.Num { n: params.len() }, blood.DiagArg.Num { n: args.len() }])
