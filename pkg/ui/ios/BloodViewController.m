@@ -35,6 +35,7 @@ static const double kScrollMaxVelocity = 8000.0;
 @property(nonatomic) CADisplayLink *link;
 @property(nonatomic) UITextField *input;
 @property(nonatomic) NSUInteger editorBytes;
+@property(nonatomic) uint16_t keyboardTraits, appliedKeyboardTraits;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
 @property(nonatomic, weak) BloodElement *inputElement;
 @property(nonatomic, weak) UITouch *finger;
@@ -201,6 +202,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         uint32_t lo = nodes[0].pos_in_set;
         uint32_t hi = nodes[0].set_size >= lo ? nodes[0].set_size : lo;
         s.fieldSelection = NSMakeRange(lo, hi - lo);
+        s.keyboardTraits = nodes[0].reserved;
         return 1;
     }
     s.field = 0;
@@ -282,6 +284,29 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
            isfinite((float)scale) && (float)scale > 0.0f;
 }
 
+// Mirrors ui.ios.keyboard_bits. Keep the same responder (including its
+// selection and marked text) when the focused field changes keyboard.
+static void applyKeyboardTraits(UITextField *input, uint16_t bits) {
+    static const UIKeyboardType kinds[] = {
+        UIKeyboardTypeDefault, UIKeyboardTypeURL, UIKeyboardTypeEmailAddress, UIKeyboardTypeWebSearch,
+        UIKeyboardTypeASCIICapable, UIKeyboardTypePhonePad, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad
+    };
+    static const UITextAutocapitalizationType caps[] = {
+        UITextAutocapitalizationTypeSentences, UITextAutocapitalizationTypeNone,
+        UITextAutocapitalizationTypeWords, UITextAutocapitalizationTypeAllCharacters
+    };
+    static const UIReturnKeyType keys[] = {
+        UIReturnKeyDone, UIReturnKeyGo, UIReturnKeySearch, UIReturnKeySend, UIReturnKeyNext, UIReturnKeyDefault
+    };
+    input.keyboardType = kinds[bits & 7u];
+    input.autocapitalizationType = caps[(bits >> 3) & 3u];
+    unsigned correction = (bits >> 5) & 3u;
+    input.autocorrectionType = correction == 2 ? UITextAutocorrectionTypeDefault :
+                               correction == 1 ? UITextAutocorrectionTypeYes : UITextAutocorrectionTypeNo;
+    unsigned key = (bits >> 7) & 7u;
+    input.returnKeyType = key < sizeof(keys) / sizeof(keys[0]) ? keys[key] : UIReturnKeyDone;
+}
+
 @implementation BloodSurface
 + (Class)layerClass { return CAMetalLayer.class; }
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -290,10 +315,8 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
     if (!(self = [super initWithFrame:frame])) return nil;
     // Only the system input session lives here. Blood paints the entire field.
     _input = [[UITextField alloc] initWithFrame:CGRectZero];
-    _input.autocorrectionType = UITextAutocorrectionTypeNo;
+    applyKeyboardTraits(_input, 0);
     _input.isAccessibilityElement = NO;
-    _input.autocapitalizationType = UITextAutocapitalizationTypeSentences;
-    _input.returnKeyType = UIReturnKeyDone;
     _input.delegate = self;
     [self addSubview:_input];
     [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
@@ -610,6 +633,11 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
 // Mirrors Blood's focused field text and selection into the hidden UITextField.
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
+    if (_keyboardTraits != _appliedKeyboardTraits) {
+        _appliedKeyboardTraits = _keyboardTraits;
+        applyKeyboardTraits(_input, _keyboardTraits);
+        if (_input.isFirstResponder) [_input reloadInputViews];
+    }
     BOOL switched = _mirrored != _field;
     if (!switched && _input.markedTextRange) return;
     NSString *current = _input.text ?: @"";
