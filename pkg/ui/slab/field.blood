@@ -972,33 +972,46 @@ fn field_paste<Msg>(mut w: ui.Scene<Msg>, field: ui.Id) -> Option<PendingField> 
     field_change(mut w, field, ui.FieldOperation.Paste, move clean)
 }
 
+namespace ui
+
+/// Newlines and tabs become spaces. CRLF is one break. Keep meaningful runs
+/// of spaces and Unicode format characters (notably ZWJ and variation selectors).
+pub fn field_single_line(text: str) -> str {
+    let (clean, _, _) = ui.engine.field_single_line_with_cursors(text, 0, 0)
+    move clean
+}
+
+namespace ui.engine
+
 /// Normalizes `text` using `ui.field_single_line` rules while remapping UTF-8 byte offsets
 /// `cursor_start` and `cursor_end` into the cleaned text (snapping mid-scalar offsets down).
 priv fn field_single_line_with_cursors(text: str, cursor_start: u32, cursor_end: u32) -> (str, u32, u32) {
     let out: str = ""
-    std.text.reserve(mut out, text.len)
     let raw_s = cursor_start.to_u64()
     let raw_e = cursor_end.to_u64()
     let map_s: u64 = 0u64
     let map_e: u64 = 0u64
-    let at: u64 = 0u64
+    // Append intact runs in bulk. A clean string takes a single push without std.text.reserve.
+    let start: u64 = 0
+    let at: u64 = 0
     let cr = false
     while at < text.len {
         let c = std.text.decode_char(text, at)
-        at += c.len
-        if c.c == '\n' && cr {
-            cr = false
-            continue
+        let next = at + c.len
+        if c.c < 32 || (c.c >= 127 && c.c < 160) || c.c == 0x2028 || c.c == 0x2029 {
+            out.push(text[start..at])
+            if c.c == '\r' || (c.c == '\n' && !cr) || c.c == '\t' || c.c == 0x2028 || c.c == 0x2029 || c.c == 0x85 {
+                out.push(" ")
+            }
+            start = next
         }
         cr = c.c == '\r'
-        if cr || c.c == '\n' || c.c == '\t' || c.c == 0x2028 || c.c == 0x2029 || c.c == 0x85 {
-            out.push(" ")
-        } else if c.c >= 32 && (c.c < 127 || c.c >= 160) {
-            out.push_char(c.c)
-        }
-        if at <= raw_s { map_s = out.len }
-        if at <= raw_e { map_e = out.len }
+        at = next
+        let written = out.len + (at - start)
+        if at <= raw_s { map_s = written }
+        if at <= raw_e { map_e = written }
     }
+    out.push(text[start..at])
     (move out, field_u64_to_u32(map_s), field_u64_to_u32(map_e))
 }
 

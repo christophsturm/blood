@@ -82,9 +82,11 @@ priv fn notes_tape() -> ui.Tape {
 
 test "the notes tape runs paint frames for ephemera, a relayout for a resize, and rebuilds only for messages" {
     let app = Notes {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 200.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 400.0, 200.0)
     let shell = ui.FakeShell {}
-    let run = notes_tape().run_with(mut w, mut app, mut shell, ui.OutlineText {}, notes_draw, notes_on)
+    let run = notes_tape().replay_with(mut w, mut app, mut shell, ui.OutlineText {}, notes_draw, notes_on)
+    assert run.allocs.is_empty()
     assert run.kinds_text() == "rebuild:open paint idle paint rebuild:msg paint paint idle relayout paint rebuild:msg idle"
     assert app.ons == 2 && app.picked == 2
     assert shell.presented == 9
@@ -128,7 +130,8 @@ test "paint, relayout and rebuild frames on a warm slab stay inside a zero-alloc
 
 test "each frame kind runs exactly its phases" {
     let app = Notes {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 200.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 400.0, 200.0)
     let shell = ui.FakeShell {}
     assert w.step_with(app, mut shell, ui.OutlineText {}, notes_draw) == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
     assert phases(w) == "build layout paint present"
@@ -145,7 +148,8 @@ test "each frame kind runs exactly its phases" {
 
 test "layout hugs text, fixes the sidebar and shares the rest between fills" {
     let app = Notes {}
-    let w = ui.Scene.open<Msg>(64, 400.0, 200.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 400.0, 200.0)
     let shell = ui.FakeShell {}
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, notes_draw)
     let t = w.slab.laid.target
