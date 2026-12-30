@@ -11,6 +11,8 @@ pub const REQ_SNAPSHOT: u32 = 4u32
 /// Request bit reporting an active `View.on_drag` gesture on `Surface.window`
 /// (bit 3 / `8u32` is reserved for host key-handled replies).
 pub const REQ_DRAGGING: u32 = 16u32
+/// A plain editable field still owns an undecided touch at its original point.
+pub const REQ_FIELD_TAP: u32 = 32u32
 
 /// Host wire event reporting that UIKit moved the active `UITextField`'s UTF-16
 /// selection (`a` = start UTF-16 offset, `b` = end UTF-16 offset).
@@ -99,13 +101,13 @@ priv fn hold_touch_focus<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
     let time_ns = if ev.t_ns != 0 { ev.t_ns } else { w.now_ns }
     if ui.ios_is_fling_cancel_down(w, x, y, time_ns) { return false }
     let picked = w.pick(.Control, x, y)
-    let hold_field: Option<ui.authority.Pick> = match picked {
+    let hold_field: Option<(ui.authority.Pick, ui.engine.HostEvent)> = match picked {
         .Some(p) => {
             if ev.mods != 0u32 { return false }
             let id = ui.Id { bits: p.target.owner.key }
             if ui.engine.current_field(w, id) is .None { return false }
             if w.drag_rect_for(id.bits) is .Some(_) || w.input_rect_for(id.bits) is .Some(_) { return false }
-            .Some(p)
+            .Some((p, ui.engine.HostEvent { t_ns: time_ns, ..ev }))
         }
         .None => {
             if w.eph.focus.is_none() && w.eph.input_focused is .None { return false }
@@ -135,18 +137,23 @@ priv fn clear_held_touch<Msg>(mut w: ui.Scene<Msg>) {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy)
 priv enum HeldFieldTapUp {
     Pass
     Cancel
-    Focus
+    Focus(ui.engine.HostEvent)
+}
+
+priv fn held_target<Msg>(w: ui.Scene<Msg>, down: ui.authority.Pick, press: ui.engine.HostEvent) -> bool {
+    w.pick(.Control, press.a.to_f32() / 16.0, press.b.to_f32() / 16.0) is .Some(at)
+        && at.target == down.target
 }
 
 priv fn take_held_field_tap_up<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> HeldFieldTapUp {
     if ev.kind != ui.engine.EV_UP || !(ui.engine.button_from_mods(ev.mods) is .Left) {
         return .Pass
     }
-    let .Some(down) = w.eph.held_field_tap else { return .Pass }
+    let .Some((down, press)) = w.eph.held_field_tap else { return .Pass }
     if w.has_pointer_capture() || !w.eph.press.is_none() {
         w.eph.held_field_tap = .None
         return .Pass
@@ -157,9 +164,9 @@ priv fn take_held_field_tap_up<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEven
     let focus_tap = ui.engine.current_field(w, id) is .Some(_)
         && w.pick(.Control, x, y) is .Some(up)
         && down.target == up.target
-    if focus_tap {
+    if focus_tap && held_target(w, down, press) {
         clear_held_touch(mut w)
-        .Focus
+        .Focus(press)
     } else {
         w.eph.held_field_tap = .None
         .Cancel
@@ -210,8 +217,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
         clear_held_touch(mut w)
     }
     let tap_up = take_held_field_tap_up(mut w, ev)
-    if tap_up is .Focus {
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, ..ev }
+    if tap_up is .Focus(down) {
         let _ = ui.engine.dispatch_host_event(down, mut w, mut app)
         if !w.quit {
             let _ = ui.engine.dispatch_host_event(ev, mut w, mut app)
@@ -266,8 +272,7 @@ pub fn route_with<A, Msg: std.Clone + std.Storable>(
         clear_held_touch(mut w)
     }
     let tap_up = take_held_field_tap_up(mut w, ev)
-    if tap_up is .Focus {
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, ..ev }
+    if tap_up is .Focus(down) {
         let _ = ui.engine.dispatch_host_event_with(down, mut w, mut app, draw, on)
         if !w.quit {
             let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut app, draw, on)
@@ -610,5 +615,11 @@ pub fn Surface.requests<Msg>(s: Surface<Msg>, editor_bytes: u32, dirty: bool) ->
     if editor_bytes > 0u32 { flags = flags | REQ_WANTS_KEYBOARD | (editor_bytes << 8) }
     if dirty { flags = flags | REQ_SNAPSHOT }
     if s.window.is_dragging() { flags = flags | REQ_DRAGGING }
+    if s.window.eph.held_field_tap is .Some((down, press))
+        && held_target(s.window, down, press)
+        && ui.engine.current_field(s.window, ui.Id { bits: down.target.owner.key }) is .Some(f)
+        && f.kind is .SingleLine && !f.read_only {
+        flags = flags | REQ_FIELD_TAP
+    }
     flags
 }

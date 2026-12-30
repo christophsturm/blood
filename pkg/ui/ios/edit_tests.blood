@@ -101,3 +101,24 @@ test "iOS marked text is transient and its cursor counts UTF-16 units" {
         assert s.window.eph.preedit is .None && app.changes == 1 && app.field.value == "a日b"
     }
 }
+
+test "deferred field gestures replay the original press and disarm on pan" {
+    provide { ui.WindowHost } {
+        let s = Surface.new<EditMsg>(64, .Light)
+        let app = EditApp {}
+        s.window.input(mut app, .Resize { width: 320.0, height: 200.0 })
+        s.frame(app, 0)
+        let id = ui.key("root").child("name")
+        let .Some(rect) = s.window.rect_of(id) else { assert false; return }
+        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, t_ns: 55,
+            a: ((rect.x + 12.0) * 16.0).to_i32(), b: ((rect.y + 12.0) * 16.0).to_i32() }
+        let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, a: down.a + 16, t_ns: 600_000_055, ..down }
+        route(mut s.window, mut app, down)
+        assert s.window.eph.focus.is_none() && (s.requests(0, false) & REQ_FIELD_TAP) != 0
+        let tap = take_held_field_tap_up(mut s.window, up)
+        assert tap is .Focus(press) && press.a == down.a && press.t_ns == down.t_ns
+        route_with(mut s.window, mut app, down, draw_edit, on_edit)
+        route_with(mut s.window, mut app, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, ..up }, draw_edit, on_edit)
+        assert (s.requests(0, false) & REQ_FIELD_TAP) == 0 && s.window.eph.focus.is_none()
+    }
+}
