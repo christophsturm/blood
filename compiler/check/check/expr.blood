@@ -157,8 +157,19 @@ pub fn reject_recovered(mut s: State, diags: Vec<blood.Diag>) -> blood.Rejected 
     blood.Rejected { diags: out }
 }
 
-/// Reject with any view-to-owned coercion mismatch recorded while materializing values.
+/// Reject with any view-to-owned coercion mismatch or `provide` exclusive-borrow violation
+/// recorded while materializing values.
 pub fn check_view_diags(mut s: State) fails { blood.Rejected } {
+    if s.b.mut_lock_violations.len() != 0 {
+        let sites = std.mem.take(mut s.b.mut_lock_violations)
+        for at in sites {
+            s.view_diags.push(blood.Diag {
+                code: blood.Code.LayerCapturesBorrow,
+                site: at,
+                args: [blood.DiagArg.Word { text: PROVIDE_MUT_BORROW_MSG }],
+            })
+        }
+    }
     if s.view_diags.len() != 0 {
         let diags = std.mem.take(mut s.view_diags)
         fail blood.Rejected { diags }
@@ -485,6 +496,16 @@ priv fn recover_after_reject(mut s: State, cp: RejectCheckpoint) fails { blood.U
     if s.provides.len() > cp.provides { s.provides.truncate(cp.provides) }
     boxed_vec_truncate(mut s.folded_rows, cp.folded_rows)
     if s.cb_fail_slots.len() > cp.cb_fail_slots { s.cb_fail_slots.truncate(cp.cb_fail_slots) }
+    if s.b.mut_lock_violations.len() != 0 {
+        let sites = std.mem.take(mut s.b.mut_lock_violations)
+        for at in sites {
+            s.view_diags.push(blood.Diag {
+                code: blood.Code.LayerCapturesBorrow,
+                site: at,
+                args: [blood.DiagArg.Word { text: PROVIDE_MUT_BORROW_MSG }],
+            })
+        }
+    }
     if s.view_diags.len() != 0 {
         let view_diags = std.mem.take(mut s.view_diags)
         push_recovered_diags(mut s, move view_diags)

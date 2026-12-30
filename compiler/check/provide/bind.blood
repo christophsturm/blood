@@ -71,14 +71,16 @@ priv fn provide_root_local(s: State, lid: u32) -> u32 {
     lid
 }
 
+pub const PROVIDE_MUT_BORROW_MSG: str = "cannot access a variable while it is exclusively borrowed by an active `provide` layer: access it through the provided service, or after the `provide` block ends"
+
 /// Rejects direct reads, writes, moves, or duplicate borrows of a local variable that is
 /// exclusively borrowed by an enclosing `provide { L(mut x) }` layer.
 pub fn provide_mut_borrow_check(s: State, r: Request, lid: u32, at: blood.Site) fails { blood.Rejected } {
     if r.provide_mut_borrows.len() == 0 { return }
     let root = provide_root_local(s, lid)
     for b in r.provide_mut_borrows {
-        if b.root_local == root {
-            fail reject(at, blood.Code.LayerCapturesBorrow, [blood.DiagArg.Word { text: "cannot access a variable while it is exclusively borrowed by an active `provide` layer: access it through the provided service, or after the `provide` block ends" }])
+        if b.root_local == root && lid != b.allowed_alias {
+            fail reject(at, blood.Code.LayerCapturesBorrow, [blood.DiagArg.Word { text: PROVIDE_MUT_BORROW_MSG }])
         }
     }
 }
@@ -113,7 +115,7 @@ priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target
             }
             let id = new_local(mut s, pty, blood.Binder.Mut)
             s.b.alias_local(blood.Ordinal.of(id.to_u64()), place)
-            (id, Option.Some(ProvideMutBorrow { root_local: root_id, at: arg_at }))
+            (id, Option.Some(ProvideMutBorrow { root_local: root_id, allowed_alias: id, at: arg_at }))
         }
     }
 }
@@ -234,7 +236,12 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
                 provide_bind_one_param(env, mut s, arg_req, owner, p, arg, param, pty, arg_at)?
             }
             let next = inner.clone()
-            if mut_borrow is Option.Some(mb) { next.provide_mut_borrows.push(mb) }
+            let lock_depth = s.b.mut_locks.len()
+            if mut_borrow is Option.Some(mb) {
+                next.provide_mut_borrows.push(mb)
+                s.b.mut_locks.push(mb)
+            }
+            defer { s.b.mut_locks.truncate(lock_depth) }
             next.scope.push(Binding { name: layer_param_key(index, param), local: lid, binder: p.binder })
             let live = layer_param_state_index(state, param)
             if live is Option.Some(fi) {

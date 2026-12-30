@@ -178,6 +178,7 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
         child.nested = true
     }
     if kind is BodyKind.Lifted { v_alias_mark(mut s, mut child) } else { v_alias_import(mut s, mut child) }
+    if s.b.mut_locks.len() != 0 { child.mut_locks = s.b.mut_locks.clone() }
     if !eff_no_ambient {
         child.g.header.needs = s.b.g.header.needs.clone()
     }
