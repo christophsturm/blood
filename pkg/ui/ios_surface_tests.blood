@@ -583,7 +583,10 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
         assert(blood_ui_image(h, 0, px, sizeof px, over, 1) == 0);
         assert(blood_ui_image(h, 0, px, sizeof px, 1, over) == 0);
         assert(g_img_uploads == 1);
+        assert(blood_ui_image(h, 7, px, sizeof px, 1, 1) == 7uLL);
+        assert(g_img_uploads == 2 && g_img_last_id == 7 && g_img_last_ptr == px);
         assert(blood_ui_image_release(h, 0) == 0);
+        assert(blood_ui_image_release(h, UI_MAX_IMAGES + 1u) == 0);
         assert(blood_ui_image_release(h, over) == 0);
         assert(g_img_releases == 0);
         assert(blood_ui_image_release(h, 7) == 1uLL);
