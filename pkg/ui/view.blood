@@ -2723,9 +2723,9 @@ pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str
     }
 }
 
-priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
+priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    declare_field_styled(mut v, key, label, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
+    declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, .Scene)
     if v.request is .Some(_) {
         return take_field_change(mut v, f)
     }
@@ -2747,7 +2747,15 @@ priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.Te
 /// picker, or `v.on_key(.Backspace, ui.Mods {}, msg)` when the value is empty).
 @inline
 pub fn View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: |move ui.FieldChange| -> Msg) {
-    let emitted = text_field_declare(mut v, key, label, f, spec)
+    let emitted = text_field_declare(mut v, key, label, label, f, spec)
+    if emitted is .Some(change) { v.reply = .Some(send(move change)) }
+}
+
+/// Like text_field with a separate empty-state example. Only label names the accessible control.
+@inline
+pub fn View.text_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec,
+    hint: str, send: |move ui.FieldChange| -> Msg) {
+    let emitted = text_field_declare(mut v, key, label, hint, f, spec)
     if emitted is .Some(change) { v.reply = .Some(send(move change)) }
 }
 
@@ -2771,6 +2779,7 @@ priv fn simple_field_declare_in<Msg>(
     mut book: ui.engine.SimpleFieldBook,
     key: str,
     label: str,
+    hint: str,
     w: Sizing,
     h: Sizing,
     font: Font,
@@ -2796,7 +2805,7 @@ priv fn simple_field_declare_in<Msg>(
             f.set(clean)
         }
     }
-    declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
+    declare_field_with_hint(mut v, key, label, hint, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, .Scene)
     let emitted: Option<str> = if v.request is .Some(_) {
         let change = take_field_change(mut v, f)
         if change is .Some(item) {
@@ -2822,6 +2831,7 @@ priv fn simple_field_declare<Msg>(
     mut v: View<Msg>,
     key: str,
     label: str,
+    hint: str,
     w: Sizing,
     h: Sizing,
     font: Font,
@@ -2830,12 +2840,12 @@ priv fn simple_field_declare<Msg>(
 ) -> Option<str> {
     let book = std.mem.replace(mut v.simple_fields, ui.engine.SimpleFieldBook {})
     defer { v.simple_fields = move book }
-    simple_field_declare_in(mut v, mut book, key, label, w, h, font, style_slot, value)
+    simple_field_declare_in(mut v, mut book, key, label, hint, w, h, font, style_slot, value)
 }
 
-priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec) -> Option<str> {
+priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, hint: str) -> Option<str> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    simple_field_declare(mut v, key, label, spec.w, spec.h, font, slot, value)
+    simple_field_declare(mut v, key, label, hint, spec.w, spec.h, font, slot, value)
 }
 
 /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state
@@ -2844,7 +2854,15 @@ priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, v
 /// Accepts bare `fn` pointers as well as inline and capturing closures.
 @inline
 pub fn View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg) {
-    let emitted = simple_field_declare_spec(mut v, key, label, value, spec)
+    let emitted = simple_field_declare_spec(mut v, key, label, value, spec, label)
+    if emitted is .Some(next) { v.reply = .Some(send(move next)) }
+}
+
+/// Like field with a separate hint that never enters the editable value.
+@inline
+pub fn View.field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec,
+    hint: str, send: |move str| -> Msg) {
+    let emitted = simple_field_declare_spec(mut v, key, label, value, spec, hint)
     if emitted is .Some(next) { v.reply = .Some(send(move next)) }
 }
 
