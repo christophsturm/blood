@@ -1,0 +1,103 @@
+namespace ui.ios
+
+priv enum EditMsg { Edit { change: ui.FieldChange }, Simple { value: str } }
+
+priv struct EditApp {
+    priv field: ui.TextField = ui.TextField {}
+    priv simple: str = "plain"
+    priv changes: u64 = 0
+}
+
+priv fn draw_edit(s: EditApp, mut v: ui.View<EditMsg>) {
+    v.col("root", ui.Box {}, |mut v| {
+        v.text_field("name", "Name", s.field, ui.FieldSpec {}, |move change| { .Edit { change: move change } })
+        v.field("other", "Other", s.simple, ui.FieldSpec {}, |move value| { .Simple { value: move value } })
+    })
+}
+
+priv fn accept_edit(mut s: EditApp, msg: EditMsg) {
+    match msg {
+        .Edit { change } => { let _ = s.field.apply_change(change) }
+        .Simple { value } => { s.simple = value.clone() }
+    }
+    s.changes += 1
+}
+
+impl ui.App<EditMsg> for EditApp {
+    fn draw(s: EditApp, mut v: ui.View<EditMsg>) { draw_edit(s, mut v) }
+    fn on(mut s: EditApp, msg: EditMsg, mut cmds: ui.Cmds<EditMsg>) {
+        accept_edit(mut s, msg)
+    }
+}
+
+priv fn on_edit(mut s: EditApp, move msg: EditMsg, move cmds: ui.Cmds<EditMsg>) -> ui.Cmds<EditMsg> {
+    accept_edit(mut s, msg)
+    cmds
+}
+
+priv fn edit_event(w: ui.Scene<EditMsg>, kind: u32, a: i32, b: i32) -> ui.engine.HostEvent {
+    let stamp = if editor(w) is .Some((f, _, _)) { editor_stamp(w, f) } else { 0u32 }
+    ui.engine.HostEvent { kind, mods: stamp, a, b, t_ns: w.now_ns + 1 }
+}
+
+test "iOS full values replace the selected bytes once, preserve undo and reject stale edits" {
+    provide { ui.WindowHost } {
+        let s = Surface.new<EditMsg>(64, .Light)
+        let app = EditApp {}
+        app.field.set("a😀b")
+        app.field.select(1, 5)
+        s.window.input(mut app, .Resize { width: 320.0, height: 200.0 })
+        s.frame(app, 0)
+        s.window.input(mut app, .Focus { id: ui.key("root").child("name") })
+        s.frame(app, 0)
+        let edit = edit_event(s.window, ui.engine.EV_COMMIT, 3, 0)
+        route(mut s.window, mut app, edit)
+        assert app.changes == 0
+        route_with(mut s.window, mut app, edit, draw_edit, on_edit, b"aXb")
+        assert app.changes == 1 && app.field.value == "aXb" && app.field.selection.caret == 2
+        s.frame(app, 0)
+        route(mut s.window, mut app, edit, b"bad")
+        assert app.changes == 1
+        let remove = edit_event(s.window, ui.engine.EV_COMMIT, 0, 0)
+        route(mut s.window, mut app, remove, b"")
+        assert app.field.value == "" && app.changes == 2
+        s.frame(app, 0)
+        s.window.input(mut app, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true } })
+        assert app.field.value == "aXb"
+        s.frame(app, 0)
+        s.window.input(mut app, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true } })
+        assert app.field.value == "a😀b"
+        s.frame(app, 0)
+        s.window.input(mut app, .Focus { id: ui.key("root").child("other") })
+        s.frame(app, 0)
+        route(mut s.window, mut app, remove, b"")
+        assert app.simple == "plain"
+        let other = edit_event(s.window, ui.engine.EV_COMMIT, 6, 0)
+        route(mut s.window, mut app, other, b"plain!")
+        assert app.simple == "plain!"
+    }
+}
+
+test "iOS marked text is transient and its cursor counts UTF-16 units" {
+    provide { ui.WindowHost } {
+        let s = Surface.new<EditMsg>(64, .Light)
+        let app = EditApp {}
+        app.field.set("ab")
+        app.field.select(1, 1)
+        s.window.input(mut app, .Resize { width: 320.0, height: 200.0 })
+        s.frame(app, 0)
+        s.window.input(mut app, .Focus { id: ui.key("root").child("name") })
+        s.frame(app, 0)
+        let mark = edit_event(s.window, ui.engine.EV_PREEDIT, 2, 3)
+        route(mut s.window, mut app, mark, "😀に")
+        assert s.window.eph.preedit is .Some(p) && p.cursor_start == 4 && p.cursor_end == 7
+        assert app.changes == 0 && app.field.value == "ab"
+        let cancel = edit_event(s.window, ui.engine.EV_COMMIT, 2, 0)
+        route(mut s.window, mut app, cancel, b"ab")
+        assert s.window.eph.preedit is .None && app.changes == 0
+        route_with(mut s.window, mut app, mark, draw_edit, on_edit, "に")
+        let done = edit_event(s.window, ui.engine.EV_COMMIT, 5, 0)
+        route(mut s.window, mut app, done, "a日b")
+        assert s.window.eph.preedit is .None && app.changes == 1 && app.field.value == "a日b"
+    }
+}
