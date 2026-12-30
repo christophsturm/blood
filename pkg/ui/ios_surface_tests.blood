@@ -417,10 +417,13 @@ typedef NS_ENUM(NSInteger, UIAccessibilityScrollDirection) {
     UIAccessibilityScrollDirectionUp,
     UIAccessibilityScrollDirectionDown,
 };
-typedef NS_ENUM(NSInteger, UITextAutocorrectionType) { UITextAutocorrectionTypeDefault = 0, UITextAutocorrectionTypeNo };
-typedef NS_ENUM(NSInteger, UITextAutocapitalizationType) { UITextAutocapitalizationTypeNone = 0, UITextAutocapitalizationTypeSentences };
-typedef NS_ENUM(NSInteger, UIReturnKeyType) { UIReturnKeyDefault = 0, UIReturnKeyDone };
-typedef NS_ENUM(NSInteger, UIGestureRecognizerState) { UIGestureRecognizerStatePossible = 0, UIGestureRecognizerStateChanged, UIGestureRecognizerStateEnded };
+typedef NS_ENUM(NSInteger, UIKeyboardType) { UIKeyboardTypeDefault, UIKeyboardTypeURL, UIKeyboardTypeEmailAddress,
+    UIKeyboardTypeWebSearch, UIKeyboardTypeASCIICapable, UIKeyboardTypePhonePad, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad };
+typedef NS_ENUM(NSInteger, UITextAutocorrectionType) { UITextAutocorrectionTypeDefault, UITextAutocorrectionTypeNo, UITextAutocorrectionTypeYes };
+typedef NS_ENUM(NSInteger, UITextAutocapitalizationType) { UITextAutocapitalizationTypeNone, UITextAutocapitalizationTypeSentences,
+    UITextAutocapitalizationTypeWords, UITextAutocapitalizationTypeAllCharacters };
+typedef NS_ENUM(NSInteger, UIReturnKeyType) { UIReturnKeyDefault, UIReturnKeyDone, UIReturnKeyGo, UIReturnKeySearch, UIReturnKeySend, UIReturnKeyNext };
+typedef NS_ENUM(NSInteger, UIGestureRecognizerState) { UIGestureRecognizerStatePossible = 0, UIGestureRecognizerStateBegan, UIGestureRecognizerStateChanged, UIGestureRecognizerStateEnded };
 typedef NS_OPTIONS(NSInteger, UIKeyModifierFlags) { UIKeyModifierShift = 1 << 17 };
 typedef NSInteger UIKeyboardHIDUsage;
 static const UIKeyboardHIDUsage UIKeyboardHIDUsageKeyboardReturnOrEnter = 0x28;
@@ -430,7 +433,20 @@ static const UIKeyboardHIDUsage UIKeyboardHIDUsageKeyboardTab = 0x2B;
 static inline BOOL UIAccessibilityIsReduceMotionEnabled(void) { return NO; }
 static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications n, id arg) { (void)n; (void)arg; }
 
+@interface UIFont : NSObject
+@property(nonatomic) CGFloat pointSize;
++ (instancetype)systemFontOfSize:(CGFloat)pt;
+@end
+@interface UIEditMenuConfiguration : NSObject
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p;
+@end
+@interface UIEditMenuInteraction : NSObject
+- (instancetype)initWithDelegate:(id)d;
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c;
+- (void)dismissMenu;
+@end
 @interface UIColor : NSObject
++ (instancetype)clearColor;
 + (instancetype)colorWithCGColor:(CGColorRef)cg;
 @end
 @interface UIScreen : NSObject
@@ -455,6 +471,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @interface UITouch : NSObject
 @property(nonatomic) CGPoint pt;
 @property(nonatomic) NSTimeInterval timestamp;
+@property(nonatomic) NSUInteger tapCount;
 - (CGPoint)locationInView:(id)view;
 @end
 @interface UIKey : NSObject
@@ -464,6 +481,12 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @interface UIPress : NSObject
 @property(nonatomic, strong) UIKey *key;
 @end
+@interface UIPasteboard : NSObject
++ (instancetype)generalPasteboard;
+@property(copy) NSString *string;
+@property(copy) NSArray *items;
+@end
+
 @interface UIResponder : NSObject
 - (BOOL)canBecomeFirstResponder;
 - (BOOL)becomeFirstResponder;
@@ -478,6 +501,10 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (CGPoint)locationInView:(id)view;
 @end
 @interface UIHoverGestureRecognizer : UIGestureRecognizer @end
+@interface UILongPressGestureRecognizer : UIGestureRecognizer
+@property(nonatomic) BOOL cancelsTouchesInView;
+@property(nonatomic) CGFloat allowableMovement;
+@end
 @interface UIView : UIResponder
 + (Class)layerClass;
 @property(nonatomic) CGRect frame, bounds;
@@ -491,6 +518,8 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @property(nonatomic, readonly) StubLayoutAnchor *topAnchor, *leadingAnchor, *trailingAnchor, *bottomAnchor;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (void)addSubview:(UIView *)view;
+- (void)addInteraction:(id)interaction;
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v;
 - (void)addGestureRecognizer:(UIGestureRecognizer *)g;
 - (void)didMoveToWindow;
 - (void)setNeedsLayout;
@@ -509,6 +538,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @property(nonatomic) NSInteger offset;
 @end
 @interface UITextRange : NSObject
+@property(nonatomic, readonly) BOOL isEmpty;
 @property(nonatomic, strong) UITextPosition *start, *end;
 @end
 @class UITextField;
@@ -521,8 +551,14 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (void)textFieldDidEndEditing:(UITextField *)field;
 @end
 @interface UITextField : UIView
+@property(nonatomic) UIColor *textColor;
+@property(nonatomic) UIFont *font;
+- (CGRect)caretRectForPosition:(UITextPosition *)pos;
+- (void)select:(id)sender;
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic, readonly) BOOL hasText;
+@property(nonatomic) UIKeyboardType keyboardType;
+- (void)reloadInputViews;
 @property(nonatomic) UITextAutocorrectionType autocorrectionType;
 @property(nonatomic) UITextAutocapitalizationType autocapitalizationType;
 @property(nonatomic) UIReturnKeyType returnKeyType;
@@ -555,7 +591,27 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 #include <stdio.h>
 #include <string.h>
 
+static UIPasteboard *g_board;
+@implementation UIPasteboard
++ (instancetype)generalPasteboard { return g_board; }
+- (void)setItems:(NSArray *)items { assert(!items.count); self.string = nil; }
+- (NSArray *)items { return @[]; }
+@end
+
+static unsigned g_menus;
+@implementation UIFont
++ (instancetype)systemFontOfSize:(CGFloat)pt { UIFont *font = [self new]; font.pointSize = pt; return font; }
+@end
+@implementation UIEditMenuConfiguration
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p { (void)i; (void)p; return [self new]; }
+@end
+@implementation UIEditMenuInteraction
+- (instancetype)initWithDelegate:(id)d { (void)d; return [super init]; }
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c { assert(c); g_menus++; }
+- (void)dismissMenu {}
+@end
 @implementation UIColor
++ (instancetype)clearColor { return [self new]; }
 + (instancetype)colorWithCGColor:(CGColorRef)cg { (void)cg; return [[self alloc] init]; }
 @end
 @implementation UIScreen @end
@@ -594,7 +650,10 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (CGPoint)locationInView:(id)v { (void)v; return _pt; }
 @end
 @implementation UIHoverGestureRecognizer @end
+@implementation UILongPressGestureRecognizer @end
 @implementation UIView { CALayer *_layer; NSMutableArray *_subs; }
+- (void)addInteraction:(id)interaction { (void)interaction; }
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v { (void)v; return p; }
 + (Class)layerClass { return CALayer.class; }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super init])) {
@@ -624,8 +683,19 @@ static size_t g_responder_sets = 0;
 - (BOOL)accessibilityActivate { return NO; }
 @end
 @implementation UITextPosition @end
-@implementation UITextRange @end
+@implementation UITextRange
+- (BOOL)isEmpty { return _start.offset == _end.offset; }
+@end
+static unsigned g_reloads;
+static uint16_t g_traits;
 @implementation UITextField { NSString *_storage; UITextPosition *_bod; UITextRange *_sel; }
+- (CGRect)caretRectForPosition:(UITextPosition *)pos { return CGRectMake(pos.offset * 8, 0, 1, 16); }
+- (void)select:(id)sender {
+    (void)sender;
+    UITextPosition *end = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
+    self.selectedTextRange = [self textRangeFromPosition:_bod toPosition:end];
+}
+- (void)reloadInputViews { g_reloads++; }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _storage = @"";
@@ -695,6 +765,17 @@ UiMetal *ui_metal_create(void *layer, uint32_t w, uint32_t h, float scale, bool 
     (void)layer; (void)w; (void)h; (void)scale; (void)headless; return (UiMetal *)0x1;
 }
 void ui_metal_destroy(UiMetal *m) { (void)m; }
+static unsigned g_image_calls, g_image_frames;
+uint32_t ui_metal_upload_image(UiMetal *m, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    assert(m && image == (g_image_calls ? 7u : 0u));
+    assert(w == 1 && h == 1 && len == 4 && rgba[0] == 255 && rgba[3] == 128);
+    g_image_calls++;
+    return 7;
+}
+void ui_metal_release_image(UiMetal *m, uint32_t image) {
+    assert(m && image == 7 && g_image_calls == 2);
+    g_image_calls++;
+}
 static size_t g_metal_resizes = 0;
 static uint32_t g_metal_w = 0, g_metal_h = 0;
 static float g_metal_scale = 0.0f;
@@ -717,6 +798,10 @@ uint64_t ui_metal_render_frame(UiMetal *m, const QuadInst *q, uint32_t nq, const
     const StrokeInst *s, uint32_t ns, const ImageInst *im, uint32_t nim, const ClipRect *c, uint32_t nc,
     float sb, uint32_t fl) {
     (void)m; (void)q; (void)nq; (void)t; (void)nt; (void)ic; (void)nic; (void)r; (void)nr;
+    if (nim) {
+        assert(nim == 1 && im[0].image == 7 && nc == 1 && c[0].rect[2] == 16);
+        g_image_frames++;
+    }
     (void)b; (void)nb; (void)s; (void)ns; (void)im; (void)nim; (void)c; (void)nc; (void)sb; (void)fl; return 1;
 }
 void ui_metal_trace_sync_tx(UiMetal *m, uint32_t k, bool f, uint64_t t) { (void)m; (void)k; (void)f; (void)t; }
@@ -764,9 +849,39 @@ const char *blood_last_trap_msg(void) { return ""; }
 
 uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn) {
     (void)r;
+    if (!g_image_calls) {
+        uint8_t pixel[] = {255, 0, 0, 128};
+        assert(!blood_ui_image(h, 0, pixel, 4, UINT64_MAX, 1));
+        assert(!blood_ui_image(h, UINT64_MAX, pixel, 4, 1, 1));
+        assert(blood_ui_image(h, 0, pixel, 4, 1, 1) == 7);
+        assert(blood_ui_image(h, 7, pixel, 4, 1, 1) == 7);
+        ImageInst tile = { .image = 7 };
+        ClipRect clip = { .rect = {0, 0, 16, 16} };
+        assert(!blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+            NULL, 0, &tile, UINT64_MAX, &clip, 1, 0, 0));
+        assert(blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+            NULL, 0, &tile, 1, &clip, 1, 0, 0));
+        assert(!blood_ui_image_release(h, 0) && !blood_ui_image_release(h, UI_MAX_IMAGES + 1));
+        assert(blood_ui_image_release(h, 7));
+    }
     if (g_clear_trap_on_event) {
         g_clear_trap_on_event = false;
         g_trap_code = 0;
+    }
+    if (!g_board) {
+        assert(!blood_ui_clipboard_read(h, NULL, 0) && !blood_ui_clipboard_write(h, NULL, 0));
+        g_board = [UIPasteboard new];
+        const uint8_t text[] = "ñ🌱";
+        uint8_t out[6] = {42};
+        assert(!blood_ui_clipboard_read(h, NULL, 0));
+        g_board.string = @"a";
+        assert(blood_ui_clipboard_read(h, NULL, 0) == 1);
+        assert(blood_ui_clipboard_write(h, text, 6));
+        assert(blood_ui_clipboard_read(h, out, 1) == 6 && out[0] == 42);
+        assert(!blood_ui_clipboard_write(h, NULL, 1) && !blood_ui_clipboard_write(h, text, 1));
+        assert(blood_ui_clipboard_read(h, out, 6) == 6 && !memcmp(out, text, 6));
+        assert(blood_ui_clipboard_write(h, NULL, 0) && !g_board.string);
+        g_board.string = @"still here";
     }
     if (g_ev_count < 64) {
         RecEv *e = &g_evs[g_ev_count++];
@@ -805,9 +920,9 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
     if (g_push_field_id != 0) {
         uint32_t len = (uint32_t)strlen(g_push_text);
         UiA11yNode ed = {
-            .id = g_push_field_id, .w = 0.0f, .h = 0.0f,
+            .id = g_push_field_id, .x = 30, .y = 425, .w = 220, .h = 30, .label_at = 896, .reserved = g_traits,
             .value_at = 0, .value_len = len,
-            .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi,
+            .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi, .pad = 37,
             .role = UI_A11Y_ROLE_TEXT_FIELD,
         };
         blood_ui_a11y_update(h, &ed, 1, NULL, 0, (const uint8_t *)g_push_text, len, g_push_field_id, 0);
@@ -887,7 +1002,13 @@ int main(void) {
         BloodSurface *s = [[BloodSurface alloc] initWithFrame:CGRectMake(0, 0, 390, 800)];
         s.window = win;
         [s layoutSubviews];
+        assert(!blood_ui_clipboard_read(s.handle, NULL, 0));
+        assert(!blood_ui_clipboard_write(s.handle, NULL, 0));
+        assert([g_board.string isEqualToString:@"still here"]);
         assert(g_ev_count == 1 && g_evs[0].kind == Resize);
+        assert(g_image_calls == 3 && g_image_frames == 1);
+        assert(!blood_ui_image(s.handle, 0, NULL, 0, 1, 1));
+        assert(!blood_ui_image_release(s.handle, 7));
 
         // #513: Dragging (bit 4 = 16) forwards <7pt, >7pt horizontal, and >7pt vertical Move, ending with Up.
         g_ev_count = 0;
@@ -980,6 +1101,14 @@ int main(void) {
         assert(NSEqualRanges([s selection], NSMakeRange(3, 0)));
         assert(g_push_sel_lo == 3 && g_push_sel_hi == 3);
 
+        g_traits = 137; // URL, no capitalization, Go.
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(s.input.keyboardType == UIKeyboardTypeURL && s.input.returnKeyType == UIReturnKeyGo);
+        assert(s.input.autocapitalizationType == UITextAutocapitalizationTypeNone && g_reloads == 1);
+        assert(NSEqualRanges([s selection], NSMakeRange(3, 0)));
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(g_reloads == 1);
+        g_traits = 32; // Prose, correction on.
         // Switching directly between two fields reseeds text and caret.
         g_push_field_id = 2002;
         strcpy(g_push_text, "World");
@@ -990,6 +1119,15 @@ int main(void) {
         assert([s.input.text isEqualToString:@"World"]);
         assert(NSEqualRanges([s selection], NSMakeRange(2, 0)));
 
+        assert(s.input.keyboardType == UIKeyboardTypeDefault && s.input.returnKeyType == UIReturnKeyDone);
+        assert(s.input.autocorrectionType == UITextAutocorrectionTypeYes && g_reloads == 2);
+        g_traits = 267; // Web search, no capitalization, Search.
+        [s send:Tick mods:0 a:0 b:0 text:nil];
+        assert(s.input.keyboardType == UIKeyboardTypeWebSearch && s.input.returnKeyType == UIReturnKeySearch);
+        assert(s.input.autocorrectionType == UITextAutocorrectionTypeNo && g_reloads == 3);
+        assert(NSEqualRanges([s selection], NSMakeRange(2, 0)));
+        g_traits = 0;
+
         // Marked text composition is preserved while active.
         g_auto_commit_to_push = false;
         [s.input setValue:@"Woにrld" forKey:@"_storage"];
@@ -999,19 +1137,58 @@ int main(void) {
         g_ev_count = 0;
         [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:s.input];
         assert(g_ev_count == 1 && g_evs[0].kind == UI_EV_PREEDIT);
+        assert(g_evs[0].mods == 37 && !strcmp(g_evs[0].text, "に"));
         assert([s.input.text isEqualToString:@"Woにrld"]);
         s.input.markedTextRange = nil;
         g_auto_commit_to_push = true;
 
+        g_ev_count = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:s.input];
+        assert(g_evs[0].kind == UI_EV_COMMIT && g_evs[0].mods == 37 && g_evs[0].a == 8);
+        assert(!strcmp(g_evs[0].text, "Woにrld"));
+        strcpy(g_push_text, "World");
         // Budget enforcement: blocks growth past _editorBytes, permits deletion at and above cap.
         g_next_requests = WantsKeyboard | (5u << 8);
         [s send:Tick mods:0 a:0 b:0 text:nil];
         assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(5, 0) replacementString:@"!"]);
+        g_ev_count = 0;
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(0, 5) replacementString:@"a\r\nb\nc\n"]);
+        assert(g_ev_count == 0 && !strcmp(g_push_text, "World"));
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(0, 5) replacementString:@"a\r\nb\tc"]);
+        assert(g_ev_count == 1 && g_evs[0].kind == UI_EV_COMMIT && !strcmp(g_push_text, "a b c"));
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(1, 3) replacementString:@"é\n"]);
+        assert(!strcmp(g_push_text, "aé c") && NSEqualRanges([s selection], NSMakeRange(3, 0)));
+        assert(![s textFieldShouldReturn:s.input] && g_evs[g_ev_count - 1].kind == Key);
+        assert(!strcmp(g_push_text, "aé c"));
         strcpy(g_push_text, "TooLong!");
         g_push_sel_lo = g_push_sel_hi = 8;
         [s send:Tick mods:0 a:0 b:0 text:nil];
         assert([s.input.text isEqualToString:@"TooLong!"]);
         assert([s textField:s.input shouldChangeCharactersInRange:NSMakeRange(7, 1) replacementString:@""]);
+
+        // A hold opens the insertion menu before lift. Double-tap selects a word.
+        g_next_requests = FieldTap | WantsKeyboard | (80u << 8);
+        t.pt = CGPointMake(100, 440);
+        UILongPressGestureRecognizer *hold = [UILongPressGestureRecognizer new];
+        hold.state = UIGestureRecognizerStateBegan;
+        [s touchesBegan:ts withEvent:nil];
+        [s holdField:hold];
+        assert(g_menus == 1 && s.input.isFirstResponder && [s selection].length == 0);
+        assert(s.input.frame.size.width == 220 && s.input.font.pointSize == 14);
+        size_t afterHold = g_ev_count;
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_ev_count == afterHold);
+        t.tapCount = 2;
+        [s touchesBegan:ts withEvent:nil];
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_menus == 2 && [s selection].length == 8);
+        t.tapCount = 1;
+        [s touchesBegan:ts withEvent:nil];
+        t.pt = CGPointMake(100, 470);
+        [s touchesMoved:ts withEvent:nil];
+        [s holdField:hold];
+        [s touchesCancelled:ts withEvent:nil];
+        assert(g_menus == 2);
 
         // #514: Tapping a button while keyboard is open keeps firstResponder on Down so Up fires before resigning.
         t.pt = CGPointMake(50, 50);

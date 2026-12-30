@@ -81,6 +81,14 @@ Keep this table current: add a row when a branch is created, and change it when 
 | `perf-heap-live-counter` | `std.perf.heap_live_bytes()`, `heap_live_blocks()` | std only | not filed; upstream #2912 is related |
 | `pure-ui-tests` | `ui.Headless` sessions and `Tape.replay` / `replay_with` for cacheable UI tests | pkg/ui + docs + lint config | #10874, filed 2026-12-28 |
 | `mut-layer-params` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | not filed |
+| `ui-ios-images` | Upload, replace and release Metal images during the iOS event callback | pkg/ui | not filed |
+| `ui-ios-text-clipboard` | Read and write text on an active UIKit surface | pkg/ui | not filed |
+| `ui-ios-field-edits` | Route UIKit commits and marked text into the current single-line field | pkg/ui + migration | not filed |
+| `ui-ios-field-paste` | Normalize pasted lines, retain touch origin and present native edit actions and handles. Based on `ui-ios-field-edits`. | pkg/ui + migration | #3952 |
+| `ui-field-hints` | Separate the empty-state hint from the accessible name of ordinary fields | pkg/ui | #533 |
+| `ui-ios-keyboard-traits` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
+
+`ui-integration` combines the UI rows for consumers on the pinned compiler. Rebuild it from `local` after a sync by merging `pure-ui-tests` and the six `ui-*` features above in table order with `--no-ff`. Keep compiler and std changes out. When rebasing the stack, record the old `ui-ios-field-edits` tip before moving it, then rebase only the paste commits onto its new tip. Inspect that branch with `git diff ui-ios-field-edits...ui-ios-field-paste`.
 
 Only on `integration` (found again with the command in the `fork-sync` skill): two tests in `pkg/tree_sitter/growth_tests.blood` that need tree-sitter together with a counter.
 

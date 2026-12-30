@@ -56,8 +56,17 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, 
 }
 
 /// Declares a single-line text field with standard kit chrome. Accepts bare `fn`
-/// pointers as well as inline and capturing closures.
-pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
+/// pointers as well as inline and capturing closures. Optionally pass the
+/// field's iOS keyboard traits after the callback.
+pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg,
+    keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}) {
+    field_with_hint(mut v, key, label, f, theme, label, |move c| send(move c), keyboard)
+}
+
+/// Draws hint only while empty and editable. VoiceOver always receives label.
+pub fn field_with_hint<Msg>(mut v: ui.View<Msg>, key: str, label: str,
+    f: ui.TextField, theme: ui.tokens.Theme, hint: str, send: |move ui.FieldChange| -> Msg,
+    keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}) {
     let t = kit_theme(theme)
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
@@ -67,5 +76,5 @@ pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, th
         border_w: 1.0
         border: .Some(t.border)
     })
-    v.text_field(key, label, f, .{ style: st }, |move c| send(move c))
+    v.text_field_with_hint(key, label, f, .{ style: st, keyboard }, hint, |move c| send(move c))
 }

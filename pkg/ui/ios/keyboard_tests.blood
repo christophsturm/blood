@@ -1,0 +1,28 @@
+namespace ui.ios
+
+test "single-line declarations carry independent keyboard traits to the UIKit editor node" {
+    let v = ui.View.new<u8>(12, 300.0, 240.0)
+    let f = ui.TextField {}
+    let url = ui.KeyboardTraits { kind: .Url, capitalization: .None, return_key: .Go }
+    let prose = ui.KeyboardTraits { correction: .On }
+    let search = ui.KeyboardTraits { kind: .Search, capitalization: .None, return_key: .Search }
+    v.begin()
+    ui.kit.field(mut v, "url", "Address", f, .Dark, |move _x| 0u8, url)
+    v.field("note", "Note", "", ui.FieldSpec { keyboard: prose }, |move _x| 0u8)
+    v.text_field("query", "Query", f, ui.FieldSpec { keyboard: search }, |move _x| 0u8)
+    ui.kit.field(mut v, "default", "Default", f, .Light, |move _x| 0u8)
+    assert keyboard_bits(v.fields[0].keyboard) == 137
+    assert keyboard_bits(v.fields[1].keyboard) == 32
+    assert keyboard_bits(v.fields[2].keyboard) == 267
+    assert keyboard_bits(v.fields[3].keyboard) == 0
+}
+
+test "the kit keeps both the visible hint and the field's keyboard traits" {
+    let v = ui.View.new<u8>(12, 300.0, 240.0)
+    let f = ui.TextField {}
+    let url = ui.KeyboardTraits { kind: .Url, capitalization: .None, return_key: .Go }
+    v.begin()
+    ui.kit.field_with_hint(mut v, "address", "Repository", f, .Dark, "owner/project", |move _x| 0u8, url)
+    assert v.fields[0].keyboard == url && v.fields[0].value_len == 0
+    assert v.decl.text_len[v.fields[0].node.to_u64()] == 13
+}
