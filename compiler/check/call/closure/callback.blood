@@ -50,6 +50,7 @@ pub fn callback_invoke(env: Env, mut s: State, r: Request, name: str, args: Vec<
     }
     let is_param = i < params.len()
     if i >= s.b.g.locals.rows.len() { fail missing(at, blood.Construct.Malformed) }
+    provide_mut_borrow_check(s, r, i.to_u32(), at)?
     if v_isolated_outer_local(s, i.to_u32()) {
         fail reject(at, blood.Code.SecondClassClosure, [blood.DiagArg.Word { text: "cannot call an outer callback from inside `std.tasks.fiber_spawn`: the spawned fiber cannot capture or call ambient-service callbacks because it may outlive enclosing `provide` scopes" }])
     }

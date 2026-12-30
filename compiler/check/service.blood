@@ -89,23 +89,24 @@ pub fn blood_needs(env: Env, owner: blood.SlotPath, needs: Vec<blood.SlotPath>, 
 
 pub const LAYER_STATE_FIX: str = "a layer cannot capture a `mut` parameter: pass values by `view` (read-only) or `move` (owned by the layer), write a trait whose ops take `mut` explicitly, or hold mutable layer state in a `Mutex<T>` or `Atomic<T>`"
 
-pub fn layer_state_refused(params: Vec<blood.SigParam>, at: blood.Site) fails { blood.Rejected } {
-    for p in params {
-        if p.binder is blood.Binder.Mut { fail reject(at, blood.Code.LayerCapturesBorrow, [blood.DiagArg.Word { text: LAYER_STATE_FIX }]) }
-    }
-}
-
 pub fn layer_state_key(provider_index: u64, field_index: u64) -> str { "@ls:$provider_index:$field_index" }
 
 pub fn layer_param_key(provider_index: u64, param_index: u64) -> str { "@lp:$provider_index:$param_index" }
 
 priv fn collect_evidence_state_sig(env: Env, sig: blood.Sig, mut s: State, r: Request, provided: Vec<Provided>, i: u64, layer: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
     let at = site(origin)
-    let blood.SigNode.Layer { needs, state, .. } = sig.node else { return }
+    let blood.SigNode.Layer { params, needs, state, .. } = sig.node else { return }
     for fi in 0..state.len() {
         let lid = local(r.scope, layer_state_key(i, fi), at)?
-        let read = scalar_read(mut s, lid, origin)?
-        args.push(CArg { value: read, access: blood.Binder.View })
+        let binder = blood.layer_state_field_binder(params, state, fi)
+        if binder is blood.Binder.Mut {
+            let t = local_ty(mut s, lid)?
+            let p = v_new(mut s, VShape.Place { local: lid, path: [] }, t, origin)
+            args.push(CArg { value: p, access: blood.Binder.Mut })
+        } else {
+            let read = scalar_read(mut s, lid, origin)?
+            args.push(CArg { value: read, access: blood.Binder.View })
+        }
     }
     for q in blood_needs(env, layer, needs, at)? {
         collect_evidence_state_args(env, mut s, r, provided, i, q, origin, mut args)?
@@ -258,7 +259,6 @@ priv fn bundle_walk_into(env: Env, path: blood.SlotPath, depth: u32, at: blood.S
                 return (false, 0u32)
             }
             blood.SigNode.Layer { self_ty, params, .. } => {
-                layer_state_refused(params, at)?
                 if self_ty is Option.Some { fail missing(at, blood.Construct.Layer) }
                 if params.len() != 0 { fail reject(at, blood.Code.ArgumentArityMismatch, [blood.DiagArg.Num { n: params.len() }, blood.DiagArg.Num { n: 0 }]) }
                 walk.out.push(path.clone())
@@ -600,6 +600,9 @@ priv fn layer_shareable_refused(ctx: Env, services: Vec<blood.SlotPath>, needs: 
     let Option.Some(svc) = layer_shareable_service(ctx, services) else { return }
     let svc_name = layer_service_label(ctx, svc)
     let shown = if svc_name != "" { "`shareable service $svc_name`" } else { "a `shareable service`" }
+    if ctx.own.node is blood.SigNode.Layer { params, .. } && blood.layer_has_mut_param(params) {
+        fail reject(at, blood.Code.LayerServiceMismatch, [blood.DiagArg.Word { text: "this layer implements $shown, whose ops parallel workers may call at once, so it cannot capture a `mut` parameter: hold shared mutable state in a `Mutex<T>` or `Atomic<T>`, or drop `shareable` from the service" }])
+    }
     let state = blood.layer_state_fields(ctx.own)
     if state.len() != 0 {
         let tctx = header_crossing_ctx(ctx, ctx.own.types, ctx.subject ?? ctx.own.hash)?

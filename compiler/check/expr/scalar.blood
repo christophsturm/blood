@@ -2982,9 +2982,14 @@ pub fn scalar(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejected,
         std.meta.ExprNode.LitI64 { value } => scalar_lit(env, mut s, std.meta.Literal.I64 { value }, r)?
         std.meta.ExprNode.Param { index } => {
             if index >= s.param_count { fail reject(at, blood.Code.UnboundName, [blood.DiagArg.Num { n: index.to_u64() }]) }
+            provide_mut_borrow_check(s, r, index, at)?
             scalar_read(mut s, index, r.expr)?
         }
-        std.meta.ExprNode.Local { name } => scalar_read(mut s, local(r.scope, name, at)?, r.expr)?
+        std.meta.ExprNode.Local { name } => {
+            let lid = local(r.scope, name, at)?
+            provide_mut_borrow_check(s, r, lid, at)?
+            scalar_read(mut s, lid, r.expr)?
+        }
         std.meta.ExprNode.Hole { name, expected_type } => {
             let t = if expected_type.id < env.d.types.len() && env.d.types[expected_type.id] is std.meta.TyNode.Mut { elem } && elem.id < env.d.types.len() && env.d.types[elem.id] is std.meta.TyNode.Unit {
                 match r.ctx.elab { Mode.Check { expected, .. } => expected, Mode.Synth => elab_fresh(mut s, ExpectOrigin.Slot { site: at }, InferKind.General)?.1 }

@@ -51,7 +51,7 @@ priv fn ct_names() -> Vec<str> {
         "t.take_fn", "t.Mark", "t.Mark2", "t.MarkCleaned", "t.MarkPure", "t.BothMarkCleaned",
         "t.need_mark", "t.need_both_marks", "t.ParamNames",
         "t.Box", "t.Box.keep", "t.mk_any", "t.use_box",
-        "t.WrapMark", "t.WrapBothMarks",
+        "t.WrapMark", "t.WrapBothMarks", "t.MutNames",
     ]
 }
 
@@ -410,6 +410,15 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
     let wrap_both_marks_layer = fx_sig([], .Layer {
         services: [blood.SlotPath { slots: [0] }], self_ty: .None, params: [], needs: [blood.SlotPath { slots: [1] }, blood.SlotPath { slots: [2] }],
     })
+    let mut_names_layer = fx_sig([u.clone(), blood.TyNode.Int { signed: false, bits: 8 }], .Layer {
+        services: [blood.SlotPath { slots: [0] }], self_ty: .None,
+        params: [blood.SigParam { ty: blood.Ordinal.of(0), binder: .Mut }],
+        needs: [],
+        state: [
+            blood.SigStateField { name: "param 0", ty: blood.Ordinal.of(0), init: .None },
+            blood.SigStateField { name: blood.LAYER_ACTIVE_GUARD_NAME, ty: blood.Ordinal.of(1), init: .None },
+        ],
+    })
     let wait_timeout_fn = fx_sig([ct_named(0, []), u.clone(), bl.clone()], blood.SigNode.Fn { params: [ct_pv(0), ct_pv(1)], ret: blood.Ordinal.of(2), needs: [blood.SlotPath { slots: [1] }], fails: [], has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: [] })
     // `t.make_dur() -> std.time.Duration`: the row's relative slot 0 maps to `std.time.Duration`.
     let make_dur_fn = fx_sig([ct_named(0, [])], blood.SigNode.Fn { params: [], ret: blood.Ordinal.of(0), needs: [], fails: [], has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: [] })
@@ -434,7 +443,7 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
         take_fn_sig, mark_svc, mark2_svc, mark_cleaned, mark_pure, both_mark_cleaned,
         need_mark_fn, need_both_marks_fn, param_names_layer,
         box_sig, box_keep_fn, mk_any_fn, use_box_fn,
-        wrap_mark_layer, wrap_both_marks_layer,
+        wrap_mark_layer, wrap_both_marks_layer, mut_names_layer,
     ]
     // Inside a signature row a slot path hops that row's edges: slot 15 reaches `std.Vec`
     // (row 14, not `Shared` at row 15); `t.Bad` reaches `t.Handle` at 31.
@@ -490,6 +499,7 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
         [], [.Some(89)], [], [.Some(89)],
         [.Some(26), .Some(81)],
         [.Some(26), .Some(81), .Some(82)],
+        [.Some(26)],
     ]
     let slot_rows: Vec<u32> = []
     for sl in d.slots {
@@ -2263,4 +2273,22 @@ test "conc: fork cannot use stateful or cleanup-bearing provide opened inside it
     let (g_param, _) = ct_check_cfg("namespace t; fn f(x: u64) -> u64 { provide { ParamNames(x) } { Names.first() } }")?
     assert g_param.ops.rows.any(|op| op is .ScopeEnd { locals } && locals.any(|l| blood.Ordinal.index(l) >= 1u64 && g_param.types.nodes[blood.Ordinal.index(g_param.locals.rows[blood.Ordinal.index(l)].ty)] is .Int { bits: 64, .. }))
     assert !g_param.ops.rows.any(|op| op is .ScopeEnd { locals } && locals.any(|l| blood.Ordinal.index(l) == 0u64))
+
+    // A `mut`-capturing layer cannot cross `fork`, `all`, `race`, or `parallel` even when `provide` sits outside `scope`.
+    let mut_refused = [
+        "$h let n: u64 = 1u64; provide { MutNames(mut n) } { scope { let tk = fork { Names.first() }; std.tasks.Task.join_ok(move tk) } } }",
+        "$h let n: u64 = 1u64; provide { MutNames(mut n) } { scope { let tk = fork { through() }; std.tasks.Task.join_ok(move tk) } } }",
+        "$h let n: u64 = 1u64; provide { MutNames(mut n) } { let (x, y) = all { Names.first(), 1u64 }; x + y } }",
+        "$h let n: u64 = 1u64; provide { MutNames(mut n) } { race { Names.first(), 1u64 } } }",
+    ]
+    let mut_bad = ""
+    for src in mut_refused {
+        let got = ct_crossing_status(src)
+        if got != "check_rej:service_wiring" { mut_bad = "$mut_bad\n$src => $got" }
+    }
+    assert mut_bad == ""
+    let par_status = ct_crossing_status("$h let n: u64 = 1u64; provide { MutNames(mut n) } { parallel(|_x| Names.first()) } }")
+    assert par_status == "layer_state:param 0" || par_status == "capture_not_portable"
+    assert ct_crossing_status("$h let n: u64 = 1u64; provide { MutNames(mut n) } { scope { let tk = fork { 7u64 }; std.tasks.Task.join_ok(move tk) } } }") == "ok"
+    assert ct_crossing_status("$h let n: u64 = 1u64; provide { MutNames(mut n) } { scope { let tk = fork { provide { PureNames } { Names.first() } }; std.tasks.Task.join_ok(move tk) } } }") == "ok"
 }
