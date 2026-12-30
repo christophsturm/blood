@@ -1,0 +1,8 @@
+/// `ts-corpus`: runs a Tree-sitter grammar's own `test/corpus` cases through `pkg/tree_sitter`,
+/// building the table from the grammar's generated `src/parser.c`.
+Package {
+    name: "ts-corpus"
+    src: "."
+    entry: "ts_corpus.main"
+    deps: [Dep { name: "tree_sitter", caps: [.Random] }]
+}

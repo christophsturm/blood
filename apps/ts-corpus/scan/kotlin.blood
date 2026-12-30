@@ -1,0 +1,405 @@
+/// The external scanner of `tree-sitter-kotlin-ng`, after its `src/scanner.c`. It keeps no state.
+/// The C scanner jumps between its sections with `goto`; here each section is a function and
+/// [[kt_semi]] answers which one runs next.
+namespace ts_corpus
+
+priv const KT_SEMI: u64 = 0
+priv const KT_CLASS_MEMBER_SEMI: u64 = 1
+priv const KT_BLOCK_COMMENT: u64 = 2
+priv const KT_NOT_IS: u64 = 3
+priv const KT_IN: u64 = 4
+priv const KT_Q_DOT: u64 = 5
+priv const KT_MULTILINE_STRING_CONTENT: u64 = 6
+priv const KT_CONSTRUCTOR: u64 = 7
+priv const KT_GET: u64 = 8
+priv const KT_SET: u64 = 9
+priv const KT_DOLLAR: u64 = 10
+
+/// What [[kt_semi]] decided: an answer, or the section of the scanner to go on with.
+priv const KT_NO: u8 = 0
+priv const KT_YES: u8 = 1
+priv const KT_TO_START: u8 = 2
+priv const KT_TO_NOT_IS: u8 = 3
+priv const KT_TO_Q_DOT: u8 = 4
+priv const KT_TO_COMMENT: u8 = 5
+
+priv const KT_NO_WORD: u8 = 255
+
+@inline
+priv fn kt_yes(b: bool) -> u8 {
+    if b { KT_YES } else { KT_NO }
+}
+
+@inline
+priv fn kt_alnum(c: u32) -> bool {
+    tree_sitter.is_c_walpha(c) || tree_sitter.is_c_wdigit(c)
+}
+
+priv fn kt_skip_ws(mut lex: tree_sitter.ExtLexer, src: [u8]) {
+    while ws(la(lex)) {
+        skip(mut lex, src)
+    }
+}
+
+priv fn kt_scan_word(mut lex: tree_sitter.ExtLexer, src: [u8], word: [u8]) -> bool {
+    for ch in word {
+        if la(lex) != ch.to_u32() {
+            return false
+        }
+        skip(mut lex, src)
+    }
+    true
+}
+
+/// Reads the next word of up to 15 letters into `word`, unless one read before is still there.
+priv fn kt_read_word(mut lex: tree_sitter.ExtLexer, src: [u8], mut word: Vec<u8>) -> bool {
+    if word.len() > 0 {
+        return true
+    }
+    for i in 0..15u64 {
+        if !tree_sitter.is_c_walpha(la(lex)) {
+            if i == 0 {
+                return false
+            }
+            break
+        }
+        word.push(la(lex).to_u8())
+        skip(mut lex, src)
+    }
+    true
+}
+
+priv fn kt_is_modifier(w: [u8]) -> bool {
+    w.eq(b"public") || w.eq(b"private") || w.eq(b"protected") || w.eq(b"internal") || w.eq(b"abstract")
+        || w.eq(b"final") || w.eq(b"open") || w.eq(b"override") || w.eq(b"lateinit") || w.eq(b"vararg")
+        || w.eq(b"noinline") || w.eq(b"crossinline") || w.eq(b"external") || w.eq(b"suspend") || w.eq(b"inline")
+}
+
+/// Which word that keeps a statement going `w` is, or [[KT_NO_WORD]].
+priv fn kt_keyword(w: [u8]) -> u8 {
+    if w.eq(b"else") {
+        0
+    } else if w.eq(b"in") {
+        1
+    } else if w.eq(b"instanceof") {
+        2
+    } else if w.eq(b"get") {
+        3
+    } else if w.eq(b"set") {
+        4
+    } else if w.eq(b"constructor") {
+        5
+    } else if w.eq(b"by") {
+        6
+    } else if w.eq(b"as") {
+        7
+    } else if w.eq(b"where") {
+        8
+    } else {
+        KT_NO_WORD
+    }
+}
+
+/// The word at the start of the next line decides whether a semicolon goes before it.
+priv fn kt_semi_before_word(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8], mut word: Vec<u8>) -> bool {
+    loop {
+        if !kt_read_word(mut lex, src, mut word) || !kt_is_modifier(word.view_of()) {
+            break
+        }
+        word.clear()
+        kt_skip_ws(mut lex, src)
+    }
+    let index = if kt_read_word(mut lex, src, mut word) { kt_keyword(word.view_of()) } else { KT_NO_WORD }
+    if index == 5 {
+        // With `CLASS_MEMBER_SEMI` valid this is a secondary constructor; otherwise a variable
+        // named `constructor` whose field is read or set.
+        kt_skip_ws(mut lex, src)
+        if valid[KT_CLASS_MEMBER_SEMI] != 0 || la(lex) == '.' || la(lex) == '=' {
+            return true
+        }
+    } else if index == 0 {
+        // No semicolon before an `else` on the next line, unless it is a `when` entry's `else ->`.
+        kt_skip_ws(mut lex, src)
+        if la(lex) == '-' {
+            skip(mut lex, src)
+            if la(lex) == '>' {
+                return true
+            }
+        }
+    } else if index == 3 && (valid[KT_GET] == 0 || la(lex) == '[') {
+        // `get` where the keyword is not valid is an identifier.
+        return true
+    } else if index == 4 && (valid[KT_SET] == 0 || la(lex) == '[' || la(lex) == '(' || la(lex) == '.') {
+        // So is `set`.
+        if la(lex) == '(' && valid[KT_SET] != 0 {
+            while la(lex) != ')' && !eof(lex) {
+                skip(mut lex, src)
+            }
+            skip(mut lex, src)
+            while ws(la(lex)) {
+                if la(lex) == '\n' {
+                    return true
+                }
+                skip(mut lex, src)
+            }
+            return false
+        }
+        return true
+    } else if index == 1 && valid[KT_IN] != 0 {
+        // `in` where the external keyword is valid is a range test.
+        return true
+    }
+    index == KT_NO_WORD
+}
+
+/// The automatic semicolon: an answer, or which section to go on with.
+priv fn kt_semi(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> u8 {
+    let _ = found(mut lex, if valid[KT_SEMI] != 0 { KT_SEMI } else { KT_CLASS_MEMBER_SEMI })
+    mark(mut lex)
+    let saw_newline = false
+    loop {
+        if eof(lex) {
+            return KT_YES
+        }
+        if la(lex) == ';' {
+            adv(mut lex, src)
+            mark(mut lex)
+            return KT_YES
+        }
+        if !ws(la(lex)) {
+            break
+        }
+        if la(lex) == '\n' {
+            skip(mut lex, src)
+            saw_newline = true
+            break
+        }
+        if la(lex) == '\r' {
+            skip(mut lex, src)
+            if la(lex) == '\n' {
+                skip(mut lex, src)
+            }
+            saw_newline = true
+            break
+        }
+        skip(mut lex, src)
+    }
+    kt_skip_ws(mut lex, src)
+    if la(lex) == '/' {
+        return KT_TO_COMMENT
+    }
+    if !saw_newline {
+        let c = la(lex)
+        if c == '!' {
+            skip(mut lex, src)
+            return KT_TO_NOT_IS
+        }
+        if c == '?' {
+            return if valid[KT_Q_DOT] != 0 { KT_TO_Q_DOT } else { KT_NO }
+        }
+        if c == 'i' {
+            return kt_yes(kt_scan_word(mut lex, src, b"import"))
+        }
+        if c == ';' {
+            adv(mut lex, src)
+            mark(mut lex)
+            return KT_YES
+        }
+        return KT_NO
+    }
+    let word: Vec<u8> = []
+    loop {
+        let c = la(lex)
+        if c == ',' || c == '.' || c == ':' || c == '*' || c == '%' || c == '>' || c == '<' || c == '=' || c == '{'
+            || c == '[' || c == '|' || c == '&' || c == '/'
+        {
+            return KT_NO
+        }
+        // A semicolon goes before `--` and `++` and before a signed number, not before a
+        // binary `+` or `-`.
+        if c == '+' || c == '-' {
+            skip(mut lex, src)
+            return kt_yes(la(lex) == c || tree_sitter.is_c_wdigit(la(lex)))
+        }
+        // None before `!=`, one before a unary `!`.
+        if c == '!' {
+            skip(mut lex, src)
+            if la(lex) == 'i' && valid[KT_NOT_IS] != 0 {
+                skip(mut lex, src)
+                if la(lex) == 's' {
+                    skip(mut lex, src)
+                    if !kt_alnum(la(lex)) {
+                        return KT_YES
+                    }
+                }
+            }
+            return kt_yes(la(lex) != '=')
+        }
+        if c == '?' {
+            return if valid[KT_Q_DOT] != 0 { KT_TO_Q_DOT } else { KT_YES }
+        }
+        if c == 'e' || c == 'i' || c == 'g' || c == 's' || c == 'p' || c == 'a' || c == 'f' || c == 'o' || c == 'l'
+            || c == 'v' || c == 'n' || c == 'c' || c == 'b' || c == 'w'
+        {
+            return kt_yes(kt_semi_before_word(mut lex, src, valid, mut word))
+        }
+        if c == ';' {
+            adv(mut lex, src)
+            mark(mut lex)
+            return KT_YES
+        }
+        if c != '@' {
+            return KT_YES
+        }
+        if valid[KT_CONSTRUCTOR] != 0 {
+            while !ws(la(lex)) && !eof(lex) {
+                skip(mut lex, src)
+            }
+            kt_skip_ws(mut lex, src)
+            return kt_yes(!kt_scan_word(mut lex, src, b"constructor"))
+        }
+        if valid[KT_GET] == 0 && valid[KT_SET] == 0 {
+            return KT_YES
+        }
+        // Past the annotation and its arguments, then decide again on what follows.
+        let saw_paren = false
+        while (if saw_paren { la(lex) != '\n' } else { !ws(la(lex)) }) && !eof(lex) {
+            skip(mut lex, src)
+            if la(lex) == '(' {
+                saw_paren = true
+            }
+            if la(lex) == ')' {
+                saw_paren = false
+            }
+        }
+        kt_skip_ws(mut lex, src)
+        if la(lex) == '/' {
+            return KT_YES
+        }
+    }
+}
+
+priv fn kt_block_comment(mut lex: tree_sitter.ExtLexer, src: [u8]) -> bool {
+    if la(lex) != '/' {
+        return false
+    }
+    adv(mut lex, src)
+    if la(lex) != '*' {
+        return false
+    }
+    adv(mut lex, src)
+    let after_star = false
+    let depth: u32 = 1
+    loop {
+        let c = la(lex)
+        if c == 0 {
+            return false
+        }
+        adv(mut lex, src)
+        if c == '*' {
+            after_star = true
+        } else if c == '/' && after_star {
+            after_star = false
+            depth -= 1
+            if depth == 0 {
+                mark(mut lex)
+                return found(mut lex, KT_BLOCK_COMMENT)
+            }
+        } else if c == '/' {
+            if la(lex) == '*' {
+                depth += 1
+                adv(mut lex, src)
+            }
+        } else {
+            after_star = false
+        }
+    }
+}
+
+priv fn kotlin_scan(mut _state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    if valid.len() <= KT_DOLLAR {
+        return false
+    }
+    if valid[KT_MULTILINE_STRING_CONTENT] != 0 {
+        let did_advance = false
+        let _ = found(mut lex, KT_MULTILINE_STRING_CONTENT)
+        while !eof(lex) {
+            let c = la(lex)
+            if c == '$' {
+                mark(mut lex)
+                adv(mut lex, src)
+                if tree_sitter.is_c_walpha(la(lex)) || la(lex) == '{' {
+                    return did_advance
+                }
+            } else if c == '"' {
+                mark(mut lex)
+                // Three or four quotes end the string.
+                adv(mut lex, src)
+                if la(lex) == '"' {
+                    adv(mut lex, src)
+                    if la(lex) == '"' {
+                        adv(mut lex, src)
+                        if la(lex) == '"' {
+                            adv(mut lex, src)
+                        }
+                        return did_advance
+                    }
+                }
+            } else {
+                adv(mut lex, src)
+            }
+            did_advance = true
+        }
+    }
+    let next = KT_TO_START
+    if valid[KT_SEMI] != 0 || valid[KT_CLASS_MEMBER_SEMI] != 0 {
+        next = kt_semi(mut lex, src, valid)
+        if next == KT_NO || next == KT_YES {
+            return next == KT_YES
+        }
+    }
+    if next == KT_TO_START {
+        kt_skip_ws(mut lex, src)
+    }
+    if next == KT_TO_START || next == KT_TO_NOT_IS {
+        let after_bang = next == KT_TO_NOT_IS
+        if !after_bang && valid[KT_NOT_IS] != 0 && la(lex) == '!' {
+            adv(mut lex, src)
+            after_bang = true
+        }
+        if after_bang && la(lex) == 'i' {
+            adv(mut lex, src)
+            if la(lex) == 's' {
+                adv(mut lex, src)
+                let _ = found(mut lex, KT_NOT_IS)
+                mark(mut lex)
+                return !kt_alnum(la(lex))
+            }
+        }
+        if valid[KT_IN] != 0 && la(lex) == 'i' {
+            adv(mut lex, src)
+            if la(lex) == 'n' {
+                adv(mut lex, src)
+                let _ = found(mut lex, KT_IN)
+                mark(mut lex)
+                return !kt_alnum(la(lex))
+            }
+        }
+    }
+    if next != KT_TO_COMMENT && valid[KT_Q_DOT] != 0 {
+        kt_skip_ws(mut lex, src)
+        if la(lex) == '?' {
+            adv(mut lex, src)
+            kt_skip_ws(mut lex, src)
+            if la(lex) == '.' {
+                adv(mut lex, src)
+                mark(mut lex)
+                return found(mut lex, KT_Q_DOT)
+            }
+        }
+    }
+    if valid[KT_DOLLAR] != 0 {
+        return false
+    }
+    kt_block_comment(mut lex, src)
+}
