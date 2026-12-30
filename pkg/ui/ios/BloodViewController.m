@@ -11,7 +11,7 @@ enum { Select = 256 };
 // Internal EV_RESIZE mods bit matching ui.ios.RESIZE_KEEP_TOUCH in surface.blood.
 enum { ResizeKeepTouch = 1u << 24 };
 // Bit 3 (8) is reserved for host key-handled replies.
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 16 };
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 16, FieldTap = 32 };
 
 // Matches UIScrollViewDecelerationRateNormal (0.998 per ms).
 static const double kScrollDecelPerMs = 0.998;
@@ -35,6 +35,10 @@ static const double kScrollMaxVelocity = 8000.0;
 @property(nonatomic) NSURL *snapshotURL;
 @property(nonatomic) CADisplayLink *link;
 @property(nonatomic) UITextField *input;
+@property(nonatomic) CGRect editorFrame;
+@property(nonatomic) CGFloat editorFont;
+@property(nonatomic) UIEditMenuInteraction *editMenu;
+@property(nonatomic) BOOL fieldTap;
 @property(nonatomic) NSUInteger editorBytes;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
 @property(nonatomic, weak) BloodElement *inputElement;
@@ -54,6 +58,22 @@ static const double kScrollMaxVelocity = 8000.0;
         text:(NSData *)text atNs:(uint64_t)nowNs;
 - (void)clearActiveTextInputResponder;
 - (void)syncActiveTextInputResponder;
+@end
+
+// The scene owns normal touches, including pans beginning in a focused
+// field. Leave only the native selection handles to UIKit's text gestures.
+@interface BloodInput : UITextField
+@end
+@implementation BloodInput
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    (void)event;
+    UITextRange *r = self.selectedTextRange;
+    if (!self.isFirstResponder || !r || r.isEmpty) return NO;
+    CGRect start = [self caretRectForPosition:r.start];
+    CGRect end = [self caretRectForPosition:r.end];
+    return CGRectContainsPoint(CGRectInset(start, -12, -12), p) ||
+           CGRectContainsPoint(CGRectInset(end, -12, -12), p);
+}
 @end
 
 @interface BloodElement : UIAccessibilityElement
@@ -194,11 +214,14 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BloodSurface *s = surface(h);
     // ui.ios.Surface.frame submits the full clipped visible() snapshot, so removed IDs are already absent from nodes.
     if (!s || count > UINT32_MAX || (count && !nodes) || (removedCount && !removed) || (n && !p)) return 0;
-    // Focused single-line editor sync: a lone zero-area TextField pushed after visible(), never exposed to VoiceOver.
-    BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && nodes[0].w == 0.0f && nodes[0].h == 0.0f;
+    // Only the private editor packet has a nonzero stamp. The separate
+    // VoiceOver snapshot always uses the ordinary, zero-padded ABI.
+    BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && nodes[0].pad != 0;
     if (editor) {
         s.field = nodes[0].id;
         s.fieldStamp = nodes[0].pad;
+        s.editorFrame = CGRectMake(nodes[0].x, nodes[0].y, nodes[0].w, nodes[0].h);
+        s.editorFont = nodes[0].label_at / 64.0;
         s.fieldText = nodes[0].value_len ? (span(p, n, nodes[0].value_at, nodes[0].value_len) ?: @"") : @"";
         uint32_t lo = nodes[0].pos_in_set;
         uint32_t hi = nodes[0].set_size >= lo ? nodes[0].set_size : lo;
@@ -290,13 +313,21 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    // Only the system input session lives here. Blood paints the entire field.
-    _input = [[UITextField alloc] initWithFrame:CGRectZero];
+    // Blood paints the glyphs. UIKit supplies its keyboard, handles and edit actions.
+    _input = [[BloodInput alloc] initWithFrame:CGRectZero];
+    _input.textColor = UIColor.clearColor;
     _input.autocorrectionType = UITextAutocorrectionTypeNo;
     _input.isAccessibilityElement = NO;
     _input.autocapitalizationType = UITextAutocapitalizationTypeSentences;
     _input.returnKeyType = UIReturnKeyDone;
     _input.delegate = self;
+    _editMenu = [[UIEditMenuInteraction alloc] initWithDelegate:nil];
+    [_input addInteraction:_editMenu];
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(holdField:)];
+    hold.cancelsTouchesInView = NO;
+    hold.allowableMovement = 7;
+    [self addGestureRecognizer:hold];
     [self addSubview:_input];
     [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -612,6 +643,11 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
 // Mirrors Blood's focused field text and selection into the hidden UITextField.
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
+    if (!CGRectEqualToRect(_input.frame, _editorFrame)) _input.frame = _editorFrame;
+    if (_editorFont > 0 && _editorFont != _input.font.pointSize) {
+        _input.font = [UIFont systemFontOfSize:_editorFont];
+    }
+    if (_mirrored != _field || CGRectIsEmpty(_editorFrame)) [_editMenu dismissMenu];
     BOOL switched = _mirrored != _field;
     if (!switched && _mirroredStamp == _fieldStamp && _input.markedTextRange) return;
     NSString *current = _input.text ?: @"";
@@ -680,6 +716,8 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
         if (_input.isFirstResponder) [_input resignFirstResponder];
         _input.text = @"";
         _mirrored = 0;
+        _input.frame = CGRectZero;
+        [_editMenu dismissMenu];
         _mirroring = NO;
     }
     [self syncActiveTextInputResponder];
@@ -726,6 +764,7 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
     }
     _wantsFrame = (requests & WantsFrame) != 0;
     [self updateLinkPaused];
+    _fieldTap = _finger && (requests & FieldTap) != 0;
     if (kind == Down && _finger) _controlDrag = (requests & Dragging) != 0;
     else if (!_finger) _controlDrag = NO;
     if (requests & Snapshot) {
@@ -810,6 +849,28 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
     _lastSampleTime = t;
     _lastMoveTime = t;
 }
+- (void)showFieldMenuAt:(CGPoint)point selectWord:(BOOL)selectWord {
+    if (!_wantsKeyboard || !_input.isFirstResponder || !_field || _mirrored != _field ||
+        _input.markedTextRange || CGRectIsEmpty(_input.frame)) return;
+    if (selectWord && _input.hasText && ![self selection].length) [_input select:nil];
+    CGPoint local = [_input convertPoint:point fromView:self];
+    local.x = MAX(0, MIN(local.x, _input.bounds.size.width));
+    local.y = CGRectGetMidY(_input.bounds);
+    [_editMenu presentEditMenuWithConfiguration:
+        [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:local]];
+}
+
+- (void)holdField:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan || !_finger || !_fieldTap ||
+        _dragging || _controlDrag || _suspended) return;
+    // Commit the deferred tap while still held. Its physical lift must not
+    // deliver a second Up or undo the word selection.
+    _finger = nil;
+    if ([self send:Up mods:0 a:fixed(_origin.x) b:fixed(_origin.y) text:nil]) {
+        [self showFieldMenuAt:_origin selectWord:NO];
+    }
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     UITouch *touch = touches.anyObject;
@@ -892,13 +953,17 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
     CGPoint vel = _velocity;
     NSTimeInterval lastMove = _lastMoveTime;
     NSTimeInterval endTime = touch.timestamp;
+    BOOL doubleTap = _fieldTap && touch.tapCount == 2;
     _finger = nil;
     _controlDrag = NO;
     _dragging = NO;
     _hasVelocity = NO;
     _velocity = CGPointZero;
     if (!wasDragging) {
-        [self point:Up at:[touch locationInView:self]];
+        CGPoint p = [touch locationInView:self];
+        if ([self send:Up mods:0 a:fixed(p.x) b:fixed(p.y) text:nil] && doubleTap) {
+            [self showFieldMenuAt:p selectWord:YES];
+        }
         return;
     }
     BOOL fresh = hasVel && isfinite(endTime) && isfinite(lastMove) &&

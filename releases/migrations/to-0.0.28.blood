@@ -7,6 +7,7 @@ Migration {
     schema_version: 1
     to: "0.0.28"
     rules: [
+        .Note { symbol: "ui.engine.Ephemera", message: "held_field_tap retains both the picked target and the original touch event until focus is decided", origin: .Blood }
         .Note { symbol: "ui.ios.Surface", message: "iOS single-line paste normalizes line breaks before checking the byte budget and exposes standard edit actions on hold and double-tap", origin: .Blood }
         .Note { symbol: "ui.ios.route", message: "rebuild BloodViewController.m and forward the event bytes as the final argument for stamped UIKit edits, including empty commits and marked-only preedit", origin: .Blood }
         .Note { symbol: "ui.ios.route_with", message: "forward UIKit event bytes after draw and on instead of applying full field snapshots in the app", origin: .Blood }

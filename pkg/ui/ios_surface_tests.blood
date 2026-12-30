@@ -420,7 +420,7 @@ typedef NS_ENUM(NSInteger, UIAccessibilityScrollDirection) {
 typedef NS_ENUM(NSInteger, UITextAutocorrectionType) { UITextAutocorrectionTypeDefault = 0, UITextAutocorrectionTypeNo };
 typedef NS_ENUM(NSInteger, UITextAutocapitalizationType) { UITextAutocapitalizationTypeNone = 0, UITextAutocapitalizationTypeSentences };
 typedef NS_ENUM(NSInteger, UIReturnKeyType) { UIReturnKeyDefault = 0, UIReturnKeyDone };
-typedef NS_ENUM(NSInteger, UIGestureRecognizerState) { UIGestureRecognizerStatePossible = 0, UIGestureRecognizerStateChanged, UIGestureRecognizerStateEnded };
+typedef NS_ENUM(NSInteger, UIGestureRecognizerState) { UIGestureRecognizerStatePossible = 0, UIGestureRecognizerStateBegan, UIGestureRecognizerStateChanged, UIGestureRecognizerStateEnded };
 typedef NS_OPTIONS(NSInteger, UIKeyModifierFlags) { UIKeyModifierShift = 1 << 17 };
 typedef NSInteger UIKeyboardHIDUsage;
 static const UIKeyboardHIDUsage UIKeyboardHIDUsageKeyboardReturnOrEnter = 0x28;
@@ -430,7 +430,20 @@ static const UIKeyboardHIDUsage UIKeyboardHIDUsageKeyboardTab = 0x2B;
 static inline BOOL UIAccessibilityIsReduceMotionEnabled(void) { return NO; }
 static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications n, id arg) { (void)n; (void)arg; }
 
+@interface UIFont : NSObject
+@property(nonatomic) CGFloat pointSize;
++ (instancetype)systemFontOfSize:(CGFloat)pt;
+@end
+@interface UIEditMenuConfiguration : NSObject
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p;
+@end
+@interface UIEditMenuInteraction : NSObject
+- (instancetype)initWithDelegate:(id)d;
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c;
+- (void)dismissMenu;
+@end
 @interface UIColor : NSObject
++ (instancetype)clearColor;
 + (instancetype)colorWithCGColor:(CGColorRef)cg;
 @end
 @interface UIScreen : NSObject
@@ -455,6 +468,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @interface UITouch : NSObject
 @property(nonatomic) CGPoint pt;
 @property(nonatomic) NSTimeInterval timestamp;
+@property(nonatomic) NSUInteger tapCount;
 - (CGPoint)locationInView:(id)view;
 @end
 @interface UIKey : NSObject
@@ -478,6 +492,10 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (CGPoint)locationInView:(id)view;
 @end
 @interface UIHoverGestureRecognizer : UIGestureRecognizer @end
+@interface UILongPressGestureRecognizer : UIGestureRecognizer
+@property(nonatomic) BOOL cancelsTouchesInView;
+@property(nonatomic) CGFloat allowableMovement;
+@end
 @interface UIView : UIResponder
 + (Class)layerClass;
 @property(nonatomic) CGRect frame, bounds;
@@ -491,6 +509,8 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @property(nonatomic, readonly) StubLayoutAnchor *topAnchor, *leadingAnchor, *trailingAnchor, *bottomAnchor;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (void)addSubview:(UIView *)view;
+- (void)addInteraction:(id)interaction;
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v;
 - (void)addGestureRecognizer:(UIGestureRecognizer *)g;
 - (void)didMoveToWindow;
 - (void)setNeedsLayout;
@@ -509,6 +529,7 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 @property(nonatomic) NSInteger offset;
 @end
 @interface UITextRange : NSObject
+@property(nonatomic, readonly) BOOL isEmpty;
 @property(nonatomic, strong) UITextPosition *start, *end;
 @end
 @class UITextField;
@@ -521,6 +542,10 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (void)textFieldDidEndEditing:(UITextField *)field;
 @end
 @interface UITextField : UIView
+@property(nonatomic) UIColor *textColor;
+@property(nonatomic) UIFont *font;
+- (CGRect)caretRectForPosition:(UITextPosition *)pos;
+- (void)select:(id)sender;
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic, readonly) BOOL hasText;
 @property(nonatomic) UITextAutocorrectionType autocorrectionType;
@@ -555,7 +580,20 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 #include <stdio.h>
 #include <string.h>
 
+static unsigned g_menus;
+@implementation UIFont
++ (instancetype)systemFontOfSize:(CGFloat)pt { UIFont *font = [self new]; font.pointSize = pt; return font; }
+@end
+@implementation UIEditMenuConfiguration
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p { (void)i; (void)p; return [self new]; }
+@end
+@implementation UIEditMenuInteraction
+- (instancetype)initWithDelegate:(id)d { (void)d; return [super init]; }
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c { assert(c); g_menus++; }
+- (void)dismissMenu {}
+@end
 @implementation UIColor
++ (instancetype)clearColor { return [self new]; }
 + (instancetype)colorWithCGColor:(CGColorRef)cg { (void)cg; return [[self alloc] init]; }
 @end
 @implementation UIScreen @end
@@ -594,7 +632,10 @@ static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications 
 - (CGPoint)locationInView:(id)v { (void)v; return _pt; }
 @end
 @implementation UIHoverGestureRecognizer @end
+@implementation UILongPressGestureRecognizer @end
 @implementation UIView { CALayer *_layer; NSMutableArray *_subs; }
+- (void)addInteraction:(id)interaction { (void)interaction; }
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v { (void)v; return p; }
 + (Class)layerClass { return CALayer.class; }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super init])) {
@@ -624,8 +665,16 @@ static size_t g_responder_sets = 0;
 - (BOOL)accessibilityActivate { return NO; }
 @end
 @implementation UITextPosition @end
-@implementation UITextRange @end
+@implementation UITextRange
+- (BOOL)isEmpty { return _start.offset == _end.offset; }
+@end
 @implementation UITextField { NSString *_storage; UITextPosition *_bod; UITextRange *_sel; }
+- (CGRect)caretRectForPosition:(UITextPosition *)pos { return CGRectMake(pos.offset * 8, 0, 1, 16); }
+- (void)select:(id)sender {
+    (void)sender;
+    UITextPosition *end = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
+    self.selectedTextRange = [self textRangeFromPosition:_bod toPosition:end];
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _storage = @"";
@@ -805,7 +854,7 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
     if (g_push_field_id != 0) {
         uint32_t len = (uint32_t)strlen(g_push_text);
         UiA11yNode ed = {
-            .id = g_push_field_id, .w = 0.0f, .h = 0.0f,
+            .id = g_push_field_id, .x = 30, .y = 425, .w = 220, .h = 30, .label_at = 896,
             .value_at = 0, .value_len = len,
             .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi, .pad = 37,
             .role = UI_A11Y_ROLE_TEXT_FIELD,
@@ -1027,6 +1076,30 @@ int main(void) {
         [s send:Tick mods:0 a:0 b:0 text:nil];
         assert([s.input.text isEqualToString:@"TooLong!"]);
         assert([s textField:s.input shouldChangeCharactersInRange:NSMakeRange(7, 1) replacementString:@""]);
+
+        // A hold opens the insertion menu before lift. Double-tap selects a word.
+        g_next_requests = FieldTap | WantsKeyboard | (80u << 8);
+        t.pt = CGPointMake(100, 440);
+        UILongPressGestureRecognizer *hold = [UILongPressGestureRecognizer new];
+        hold.state = UIGestureRecognizerStateBegan;
+        [s touchesBegan:ts withEvent:nil];
+        [s holdField:hold];
+        assert(g_menus == 1 && s.input.isFirstResponder && [s selection].length == 0);
+        assert(s.input.frame.size.width == 220 && s.input.font.pointSize == 14);
+        size_t afterHold = g_ev_count;
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_ev_count == afterHold);
+        t.tapCount = 2;
+        [s touchesBegan:ts withEvent:nil];
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_menus == 2 && [s selection].length == 8);
+        t.tapCount = 1;
+        [s touchesBegan:ts withEvent:nil];
+        t.pt = CGPointMake(100, 470);
+        [s touchesMoved:ts withEvent:nil];
+        [s holdField:hold];
+        [s touchesCancelled:ts withEvent:nil];
+        assert(g_menus == 2);
 
         // #514: Tapping a button while keyboard is open keeps firstResponder on Down so Up fires before resigning.
         t.pt = CGPointMake(50, 50);
