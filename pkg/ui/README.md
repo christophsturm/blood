@@ -249,6 +249,7 @@ Run `blood test --json` twice on the test and look for `"cached": true` on the s
 
 - Several windows, panels and overlays: `ui.app.Runner` in the [`ui.app`](app/) package. Add it with `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. Its `on` takes `mut cmds: ui.Cmds<Msg>` and returns nothing.
 - File dialogs, notifications, the clipboard for files and PNG images, and stored credentials: [`ui.desktop`](desktop/README.md). On Linux it returns `Unsupported`, and Windows has no notifications or stored credentials.
+- For iOS fields pass the callback bytes as the last argument to `ui.ios.route(mut scene, mut app, ev, bytes)` or `ui.ios.route_with(mut scene, mut app, ev, draw, on, bytes)`. Forward every event once, including empty commits. Apply the resulting `FieldChange` as usual. The paired UIKit adapter sends the marked span with a relative UTF-16 selection on preedit and the full UTF-8 value on commit.
 - Browser: [`ui.web`](web/README.md). Android: [`ui.android`](android/README.md). iOS: `ui.ios.Surface`.
 - For an explicit iOS paste or copy action during `blood_ios_event`, call `ui.engine.host_clipboard_read(handle)` or `ui.engine.host_clipboard_write(handle, text)`. Reads can trigger a system prompt and return `.None` if unavailable. Writing an empty string clears the pasteboard.
 - A terminal pane inside a `ui` window: [`ui.terminal`](terminal/README.md).

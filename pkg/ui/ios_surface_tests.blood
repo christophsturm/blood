@@ -865,7 +865,7 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
         UiA11yNode ed = {
             .id = g_push_field_id, .w = 0.0f, .h = 0.0f,
             .value_at = 0, .value_len = len,
-            .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi,
+            .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi, .pad = 37,
             .role = UI_A11Y_ROLE_TEXT_FIELD,
         };
         blood_ui_a11y_update(h, &ed, 1, NULL, 0, (const uint8_t *)g_push_text, len, g_push_field_id, 0);
@@ -1063,10 +1063,16 @@ int main(void) {
         g_ev_count = 0;
         [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:s.input];
         assert(g_ev_count == 1 && g_evs[0].kind == UI_EV_PREEDIT);
+        assert(g_evs[0].mods == 37 && !strcmp(g_evs[0].text, "に"));
         assert([s.input.text isEqualToString:@"Woにrld"]);
         s.input.markedTextRange = nil;
         g_auto_commit_to_push = true;
 
+        g_ev_count = 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:s.input];
+        assert(g_evs[0].kind == UI_EV_COMMIT && g_evs[0].mods == 37 && g_evs[0].a == 8);
+        assert(!strcmp(g_evs[0].text, "Woにrld"));
+        strcpy(g_push_text, "World");
         // Budget enforcement: blocks growth past _editorBytes, permits deletion at and above cap.
         g_next_requests = WantsKeyboard | (5u << 8);
         [s send:Tick mods:0 a:0 b:0 text:nil];
