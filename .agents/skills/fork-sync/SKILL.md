@@ -56,7 +56,7 @@ git rebase --onto local $old_local <branch>     # once per branch in the table, 
 Use `--onto` with the recorded commit, not a plain `git rebase local`: `local` was rewritten, and a plain rebase would try to replay its old commits. Check `git status` after each one: a loop over branches keeps going after a conflict and hides it. Resolve by keeping upstream's new shape and re-adding our part. Seen so far, all in `perf-native-step-counter`:
 
 - `compiler/query/stage_inst.blood` and `stage_unit.blood`: upstream changes a condition or `match` arm that we extend with `.StepsSpent`.
-- `compiler/ir/intrinsics.blood` when upstream adds intrinsics: keep theirs and append `StepsSpent` after the last one, in the enum, the `ROW_*` constants, `ROWS`, and the `row_of` match; raise every array length by one. Then fix the numbers the tests pin: the row count and our ordinal in `compiler/ir/intrinsics_tests.blood`, and the row count, wire length and digest in `compiler/cfg/cfg_tests.blood` (run the test with the branch compiler; the failing assert prints the new digest).
+- In `compiler/ir/intrinsics.blood`, append `StepsSpent` after the last upstream intrinsic in the enum, the `ROW_*` constants, `ROWS`, and the `row_at` match. Check the array lengths and loop bounds against the new row count. Verify the count and ordinal in `compiler/ir/intrinsics_tests.blood`, then the count, wire length and digest in `compiler/cfg/cfg_tests.blood`. Run `blood test -k 'IntrinsicId bind.Pack' compiler/cfg/cfg_tests.blood` with the branch compiler to get the new digest and verify the updated assertion.
 - A file upstream deleted that one of our commits still edits (`compiler/drive/guide_data.blood` once): `git rm` it and continue.
 
 If a rule file has to change during the sync (upstream renamed a gate, a new seed), commit that on `local` before this step, so the branches are rebased only once.
@@ -69,7 +69,7 @@ Lint prints upstream's own findings too. To see whether any are ours, use `ratch
 
 `blood-dev kaizen --strict` on `local` and on every branch. It has caught what tests did not:
 
-- `docs/guide/*.md` pages have a size cap (5,500 bytes for `perf.md`). Keep our additions to a name on an existing line; details go in `///` docs.
+- `docs/guide/*.md` pages have size caps. Use the current limit reported by Kaizen. Leave room in `perf.md` for both counters together and keep details in `///` docs.
 - A folder may not hold a family of `x_*` files; move them into `x/`.
 
 ## 5. Recreate `integration`
@@ -82,8 +82,8 @@ git cherry-pick <the commits recorded in step 1>
 
 Conflicts that come back every time when `perf-heap-live-counter` is merged after `perf-native-step-counter`:
 
-- `docs/guide/perf.md`: both add a name to the "In code:" line. Keep both names; stay under the cap.
-- `std/perf_tests.blood`: both append at the end. Keep both, and re-add the `}` and blank line that close the last step test (git treats the shared closing brace as one line). `blood check std/perf_tests.blood` must pass before committing the merge; run it with the installed integration compiler, because the seed refuses the step intrinsic.
+- Both branches add a counter to the same line in `docs/guide/perf.md`. Keep both names within the page limit.
+- Both branches append tests to `std/perf_tests.blood`. Keep both sets and restore the `}` and blank line after the last step test. Before committing the merge, run `blood check std/perf_tests.blood` with the compiler built from the rebased step-counter branch in step 4. The seed lacks the step intrinsic and the previous integration compiler may predate upstream manifest changes.
 
 Then `blood-dev kaizen --strict` on `integration`.
 
