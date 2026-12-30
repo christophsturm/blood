@@ -317,16 +317,20 @@ priv fn sw_reserved(mut reserved: Vec<u8>, mode: u8, str_idx: u64, c: u32) -> bo
     false
 }
 
+@derive(Copy)
+priv enum OperatorEnd { Preserve, Mark }
+
 priv fn sw_eat_operators(
     mut lex: tree_sitter.ExtLexer,
     src: [u8],
     valid: [u8],
-    mark_end: bool,
+    end: OperatorEnd,
     token_is_immediate: bool,
     prior_char: u32,
     mut symbol: u64,
     mut infix_reserved: bool,
 ) -> bool {
+    let mark_end = end is .Mark
     let first = if prior_char != 0 { prior_char } else { la(lex) }
     // A `!` right after an expression is a postfix operator of its own, whatever follows: `a!?.b`
     // unwraps, then chains, and `a!=b` is `a! = b`.
@@ -604,7 +608,7 @@ priv fn sw_eat_whitespace(mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8],
         }
         let operator_symbol: u64 = 0
         let infix_reserved = false
-        let saw_operator = sw_eat_operators(mut lex, src, valid, false, false, 0, mut operator_symbol, mut infix_reserved)
+        let saw_operator = sw_eat_operators(mut lex, src, valid, .Preserve, false, 0, mut operator_symbol, mut infix_reserved)
         if saw_operator || infix_reserved {
             // The operator suppresses the newline.
             return SW_STOP_NOTHING
@@ -767,7 +771,8 @@ priv fn sw_scan(mut hashes: u32, mut lex: tree_sitter.ExtLexer, src: [u8], valid
     let operator_symbol: u64 = 0
     let infix_reserved = false
     let prior: u32 = if comment == SW_CONTINUE_SLASH_CONSUMED { '/' } else { 0 }
-    let saw_operator = sw_eat_operators(mut lex, src, valid, !has_ws_result, token_is_immediate, prior, mut operator_symbol, mut infix_reserved)
+    let end: OperatorEnd = if has_ws_result { .Preserve } else { .Mark }
+    let saw_operator = sw_eat_operators(mut lex, src, valid, end, token_is_immediate, prior, mut operator_symbol, mut infix_reserved)
     if saw_operator && (!has_ws_result || sw_cross_semi_token(operator_symbol)) {
         if has_ws_result {
             mark(mut lex)
