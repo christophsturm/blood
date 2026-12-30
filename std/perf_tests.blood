@@ -606,6 +606,63 @@ test "heap_bytes, buffer_copies, steps, and SpanDelta track thread counters" {
     slab.free();
 }
 
+priv fn growth_sum(n: u64) -> u64 {
+    let acc: u64 = 0u64;
+    for i in 0u64..n { acc = acc.wrapping_add(i); }
+    acc
+}
+
+priv fn growth_pairs(n: u64) -> u64 {
+    let acc: u64 = 0u64;
+    for i in 0u64..n { for j in 0u64..n { acc = acc.wrapping_add(i ^ j); } }
+    acc
+}
+
+test "count_steps gives the same count on every run and tells linear work from quadratic" {
+    let small: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
+    let again: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
+    let large: u64 = std.perf.count_steps() { let _ = growth_sum(256u64).black_box(); };
+    assert small > 64u64 && small == again;
+    // Four times the input: linear work stays under 4.5 times the steps.
+    assert large > small * 3u64 && large * 1000u64 <= small * 4500u64;
+    let sq_small: u64 = std.perf.count_steps() { let _ = growth_pairs(16u64).black_box(); };
+    let sq_large: u64 = std.perf.count_steps() { let _ = growth_pairs(64u64).black_box(); };
+    assert sq_large > sq_small * 12u64;
+}
+
+priv fn measured_sum(n: u64) -> u64 {
+    std.perf.count_steps() { let _ = growth_sum(n).black_box() }
+}
+
+@budget(max_steps: 50_000)
+priv fn limited_sum(n: u64) -> u64 { measured_sum(n) }
+
+test "count_steps isolates nested calls and propagates failures" {
+    let expected = measured_sum(32)
+    assert limited_sum(32) == expected
+    let inner: u64 = 0
+    let outer = std.perf.count_steps() {
+        inner = limited_sum(32)
+        let _ = growth_sum(64).black_box()
+    }
+    assert inner == expected
+    assert outer > expected + measured_sum(64)
+    let failed = try {
+        let _ = std.perf.count_steps() { fail NotFound {} }?
+        false
+    } catch { NotFound {} => true }
+    assert failed
+    assert measured_sum(32) == expected
+}
+
+test "steps_spent charges nested work to the caller" {
+    let a = std.perf.steps_spent()
+    let n = limited_sum(32)
+    let b = std.perf.steps_spent()
+    assert n > 32
+    assert b - a >= n
+}
+
 test "VM-safe perf counter intrinsics advance monotonically" (seed: u64) {
     let work: u64 = seed & 15u64;
     let s0: u64 = std.perf.steps();
@@ -2037,61 +2094,4 @@ test "InstCounter read_active_pmu_type skips empty cpus and keeps unreadable cpu
         assert select_inst_pmu_plan(core, atom_nl) == .Single(4)
         assert select_inst_pmu_plan(read_active_pmu_type(core_type, empty_nl), atom_nl) == .Single(0)
     }
-}
-
-priv fn growth_sum(n: u64) -> u64 {
-    let acc: u64 = 0u64;
-    for i in 0u64..n { acc = acc.wrapping_add(i); }
-    acc
-}
-
-priv fn growth_pairs(n: u64) -> u64 {
-    let acc: u64 = 0u64;
-    for i in 0u64..n { for j in 0u64..n { acc = acc.wrapping_add(i ^ j); } }
-    acc
-}
-
-test "count_steps gives the same count on every run and tells linear work from quadratic" {
-    let small: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
-    let again: u64 = std.perf.count_steps() { let _ = growth_sum(64u64).black_box(); };
-    let large: u64 = std.perf.count_steps() { let _ = growth_sum(256u64).black_box(); };
-    assert small > 64u64 && small == again;
-    // Four times the input: linear work stays under 4.5 times the steps.
-    assert large > small * 3u64 && large * 1000u64 <= small * 4500u64;
-    let sq_small: u64 = std.perf.count_steps() { let _ = growth_pairs(16u64).black_box(); };
-    let sq_large: u64 = std.perf.count_steps() { let _ = growth_pairs(64u64).black_box(); };
-    assert sq_large > sq_small * 12u64;
-}
-
-priv fn measured_sum(n: u64) -> u64 {
-    std.perf.count_steps() { let _ = growth_sum(n).black_box() }
-}
-
-@budget(max_steps: 50_000)
-priv fn limited_sum(n: u64) -> u64 { measured_sum(n) }
-
-test "count_steps isolates nested calls and propagates failures" {
-    let expected = measured_sum(32)
-    assert limited_sum(32) == expected
-    let inner: u64 = 0
-    let outer = std.perf.count_steps() {
-        inner = limited_sum(32)
-        let _ = growth_sum(64).black_box()
-    }
-    assert inner == expected
-    assert outer > expected + measured_sum(64)
-    let failed = try {
-        let _ = std.perf.count_steps() { fail NotFound {} }?
-        false
-    } catch { NotFound {} => true }
-    assert failed
-    assert measured_sum(32) == expected
-}
-
-test "steps_spent charges nested work to the caller" {
-    let a = std.perf.steps_spent()
-    let n = limited_sum(32)
-    let b = std.perf.steps_spent()
-    assert n > 32
-    assert b - a >= n
 }

@@ -17,7 +17,7 @@ Measure first: same machine, one change, old and new runs interleaved.
 
 `blood profile` checks stdout. If it varies, use `--no-checksum`.
 
-Compare `std.perf.count_steps() { ... }` on two inputs. `x.black_box()` keeps a scalar live. Raw counters include `now_ns()`, `heap_allocs()`, `heap_bytes()`, `steps_spent()` and `buffer_copies()`.
+In code: `std.perf.now_ns()`, and per-thread `heap_allocs()`, `heap_bytes()` and `buffer_copies()`. Keep a number or `bool` alive with `x.black_box()`.
 
 ## Benchmarks
 
@@ -41,7 +41,8 @@ pub fn bench_sum(mut b: std.perf.Bencher) -> u64 {
 
 ## Budgets and overflow
 
-- `@budget(max_steps: .., max_heap_allocs: .., max_buffer_copies: ..)`: error in `const`, runtime trap (`step_budget_exceeded`, `heap_budget_exceeded`, `buffer_copy_budget_exceeded`) in `fn`. The trap lands on the allocation or copy that broke it. Budgets stop inlining; put them on a private test wrapper.
+- Compare `std.perf.count_steps() { ... }` on two inputs. `steps_spent()` reads the raw count.
+- `@budget(max_steps: .., max_heap_allocs: .., max_buffer_copies: ..)` fails in `const` or traps in `fn` (`step_budget_exceeded`, `heap_budget_exceeded`, `buffer_copy_budget_exceeded`). The offending allocation or copy traps. Budgets block inlining. Use a private test wrapper.
 - `@overflow(wrap)` per function: `+`, `-`, `*`, unary `-` wrap, shifts mask counts; `MIN / -1` and `MIN % -1` still trap. `@overflow(trap)` is the default.
 
 ## Hints, SIMD, layout
