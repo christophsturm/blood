@@ -763,6 +763,12 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 // Native builds have no monotonic step counter (`@__blood_steps_left` only counts down under `@budget(max_steps)`).
                 emit_ir1(mut out, fe, "  ~0 = add i64 0, 0\n", 0, reg_ssa(fe, dst))
             }
+            PerfCounter.StepsSpent => {
+                // The countdown starts at `-1`, so its complement is the steps spent since.
+                let n = fresh_tmp(mut fe)
+                let sl = tls_local(mut out, mut fe, STEPS_LEFT_GLOBAL)
+                emit_ir2(mut out, fe, "  %ss_~n = load i64, ptr ~1, align 8\n  ~0 = xor i64 %ss_~n, -1\n", n, reg_ssa(fe, dst), sl)
+            }
             PerfCounter.NowNs => fail BodyGap { reason: "unlowered clock" }
         }
         BirOp.ArenaSave { dst } => {
