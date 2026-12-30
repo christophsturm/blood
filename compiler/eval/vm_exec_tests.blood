@@ -160,6 +160,33 @@ test "DX1C deadlines interrupt both scalar leaf and traced instruction loops whi
     assert tripped && d_bulk.tripped
 }
 
+test "vm: BudgetSteps includes nested charges and excludes work before entry in fast and traced runs" {
+    let caller = interp_function(0, [interp_block(0, [
+        interp_u(0, 7), compiler.BirOp.Call { dst: 1, callee: 1, args: [] },
+    ], interp_ret(1))], [0, 0], [], [])
+    let reader = interp_function(1, [interp_block(0, [
+        compiler.BirOp.Call { dst: 0, callee: 2, args: [] },
+        compiler.BirOp.PerfCounter { dst: 1, counter: .BudgetSteps },
+    ], interp_ret(1))], [0, 0], [], [])
+    let leaf = interp_function(2, [interp_block(0, [interp_u(0, 3)], interp_ret(0))], [0], [], [])
+    let m = interp_module([caller, reader, leaf])
+    let limits: [u64; 3] = [20, 100, 5]
+    for i in 0..limits.len() {
+        m.functions[i].function.budget = .Some(compiler.BirBudget {
+            max_steps: .Some(limits[i]), max_heap_allocs: .None, max_buffer_copies: .None,
+        })
+    }
+    for trace in [false, true] {
+        let h = heap_new()
+        let cap = TraceCapture {}
+        cap.ring.on = trace
+        let run = EvalRun { budget: Budget { max_steps: 200 } }
+        let answer = eval_run_traced(m, eval_callees(m), 0, [], mut h, run, mut cap)?
+        // Call, literal, return, read. The caller's literal and call are outside.
+        assert eval_bits(answer.value)? == 4
+    }
+}
+
 test "vm: PerfCounter covers fast/traced parity, monotonic total_copies across calls, and HeapBytes Gap" {
     let reader = interp_function(5, [interp_block(0, [
         compiler.BirOp.PerfCounter { dst: 0, counter: compiler.PerfCounter.BufferCopies },

@@ -1,6 +1,6 @@
 /// Performance counters, RSS probes, hardware PMU handles, and timing spans that a program reads
 /// about itself. They observe the run rather than external world state, so they are plain functions
-/// and linear handles. Native code reads real host counters, so a test reaching them is not cached.
+/// and linear handles. A test can cache a scoped step count. Raw counter reads prevent caching.
 namespace std.perf;
 
 /// Opaque execution identity, unique among live threads (VM: fibers).
@@ -49,20 +49,23 @@ pub fn std.perf.buffer_copies() -> u64 = @intrinsic("buffer_copies");
 /// VM execution steps spent so far in the current run (`0` in native binaries).
 pub fn std.perf.steps() -> u64 = @intrinsic("steps");
 
-/// Steps this thread has spent so far: one per instruction of the program before optimization, so the
-/// count does not depend on the machine, the load or the optimization level. A native binary counts
-/// only code that runs under a `@budget(max_steps: ..)`; read it twice in one function and subtract,
-/// or use [[std.perf.count_steps]]. Compare counts from one engine only: the VM and native code
-/// charge a few instructions differently.
+/// Raw VM step clock or the complement of the native thread's remaining step allowance.
+/// Native budgets temporarily lower the allowance on entry and restore unused steps on return.
+/// Subtract readings in the same budget frame. For growth tests use [[std.perf.count_steps]].
 pub fn std.perf.steps_spent() -> u64 = @intrinsic("steps_spent");
 
-/// The steps `body` takes, for a test that bounds how work grows with input size: measure at `n`
-/// and at `4 * n` and compare. Unlike a time, the answer is the same on every run.
+priv fn budget_steps() -> u64 = @intrinsic("budget_steps")
+
+// Use the largest finite allowance. The VM reserves u64.MAX for an absent step budget.
+/// Blood steps charged to this call, including the cost of invoking `body`. Measure at `n` and
+/// `4 * n` to test how work grows. Compare within one compiler and engine, since the VM
+/// and native code charge different instructions. A test measuring pure work can cache
+/// its verdict per target and engine. The body's effects and failures still propagate.
+/// Work inside foreign calls is outside the count.
 @budget(max_steps: 18446744073709551614)
 pub fn std.perf.count_steps(body: () -> () from { body } fails E) -> u64 fails E {
-    let before = std.perf.steps_spent()
     body()?
-    std.perf.steps_spent() - before
+    budget_steps()
 }
 
 /// Monotonic clock in nanoseconds since boot (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on

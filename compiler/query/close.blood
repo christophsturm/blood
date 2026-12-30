@@ -2163,7 +2163,7 @@ priv fn bir_op_blocks_vm_safe(op: compiler.BirOp) -> bool {
     match op {
         compiler.BirOp.CCall { .. } => true
         compiler.BirOp.PerfCounter { counter, .. } => match counter {
-            compiler.PerfCounter.Steps | compiler.PerfCounter.StepsSpent | compiler.PerfCounter.HeapAllocs | compiler.PerfCounter.BufferCopies => false
+            .Steps | .StepsSpent | .BudgetSteps | .HeapAllocs | .BufferCopies => false
             compiler.PerfCounter.NowNs | compiler.PerfCounter.HeapBytes => true
         }
         compiler.BirOp.LaneGet { .. }

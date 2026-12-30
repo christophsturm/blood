@@ -1728,13 +1728,37 @@ test "count_steps gives the same count on every run and tells linear work from q
     assert sq_large > sq_small * 12u64;
 }
 
-test "steps_spent only grows, and a failing body still reports through count_steps" {
-    let a: u64 = std.perf.steps_spent();
-    let n: u64 = std.perf.count_steps() { let _ = growth_sum(32u64).black_box(); };
-    let b: u64 = std.perf.steps_spent();
-    assert n > 32u64 && b >= a;
-    let failed: bool = try { let _ = std.perf.count_steps() { fail NotFound {} }?; false } catch { NotFound { .. } => true };
-    assert failed;
+priv fn measured_sum(n: u64) -> u64 {
+    std.perf.count_steps() { let _ = growth_sum(n).black_box() }
+}
+
+@budget(max_steps: 50_000)
+priv fn limited_sum(n: u64) -> u64 { measured_sum(n) }
+
+test "count_steps isolates nested calls and propagates failures" {
+    let expected = measured_sum(32)
+    assert limited_sum(32) == expected
+    let inner: u64 = 0
+    let outer = std.perf.count_steps() {
+        inner = limited_sum(32)
+        let _ = growth_sum(64).black_box()
+    }
+    assert inner == expected
+    assert outer > expected + measured_sum(64)
+    let failed = try {
+        let _ = std.perf.count_steps() { fail NotFound {} }?
+        false
+    } catch { NotFound {} => true }
+    assert failed
+    assert measured_sum(32) == expected
+}
+
+test "steps_spent charges nested work to the caller" {
+    let a = std.perf.steps_spent()
+    let n = limited_sum(32)
+    let b = std.perf.steps_spent()
+    assert n > 32
+    assert b - a >= n
 }
 
 /// What `heap_live_bytes` answers, or a number no run holds where nothing tracks.

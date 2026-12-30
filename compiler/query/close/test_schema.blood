@@ -17,8 +17,8 @@ pub enum TestTier {
     /// host and any target, so its verdict is cached without a target.
     Pure
     /// Tier 1: deterministic and capable of no ambient capability, but it reads the target
-    /// (`size_of`, `align_of`, `target_linux`) or `std.Vec.cap` (engine- and allocator-defined
-    /// slack; engine-bound, no cutover): cached per target, engine, and runtime env.
+    /// (`size_of`, `align_of`, `target_linux`) or depends on the engine (`std.Vec.cap`,
+    /// `std.perf.count_steps`). Cached per target, engine, and runtime environment.
     TargetPure
     /// Tier 2: deterministic code asking for `Fs`/`Clock`/`Random` through a layer whose
     /// `ambient_caps` is 0, so an in-process implementation of the capability answers it.

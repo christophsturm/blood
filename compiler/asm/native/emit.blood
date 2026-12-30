@@ -249,7 +249,8 @@ fn NativeCode.traps(mut c: NativeCode, sites: NativeProgram) {
 
 /// Six words in a budgeted frame: old heap and copy deadlines, this
 /// thread's step counter address, unspent outer steps, the suspended
-/// contract counter, and a scratch pointer across the second TLS lookup.
+/// contract counter, and the step allowance at entry. The last word is
+/// scratch for TLS lookups until the heap and copy limits are installed.
 priv fn NativeCode.limit(mut c: NativeCode, at: i32, cell: str, counter: str, saved: i32, limit: u64) {
     let ret = c.result()
     c.call_sym("blood_dev_${cell}_address")
@@ -283,6 +284,7 @@ fn NativeCode.enter_limits(mut c: NativeCode, at: i32, f: BirFunction, steps: St
         c.cmp(.Ptr, .Tmp)
         c.take_if(.Lo, .Tmp, .Ptr)
         c.st(ret, 0, .Tmp)
+        c.st(.Fp, at + 40, .Tmp)
         c.sub(.Ptr, .Tmp)
         c.st(.Fp, at + 24, .Ptr)
     }
