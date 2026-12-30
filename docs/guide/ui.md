@@ -16,7 +16,7 @@ Groups (`defer`-scoped): `v.col`/`row`/`stack`/`scroll(key, ui.Box{..}) { v => .
 
 Leaves: `v.text`, `text_box`, `label`, `button`, `button_box`, `action`, `toggle`, `field`/`text_field`, `editor`, `image`, `icon`, `canvas`/`canvas_static`, `rect`, `spacer`/`space`, `surface` (unstyled leaves add `*_styled`, except `text`/`*_box`/`rect`/`space`/`field`/`text_field`/`editor`). `v.on_click(move msg)`, `on_right_click`, `on_drag`, `on_input`, `v.key(key, mods, msg)`, `ui.key("a").child("b")`.
 
-Paste this below `namespace app`.
+Under `namespace app`
 
 ```blood
 @derive(Copy, Eq) pub enum Msg { Flip }
@@ -53,7 +53,7 @@ Responsive: prefer `ui.Sizing` (`.Fill`, `.Hug`, `.Fixed`), `min_*`/`max_*`, `v.
 
 ## Draw-purity and redraw traps
 
-For cacheable tests use one `ui.Headless.new()`, `ui.FakeShell` and `ui.OutlineText`. For `ui.Window.headless(.Dark)` allocation checks, warm twice then `invalidate()`.
+Cache tests with `ui.Headless.new()`, `ui.FakeShell` and `ui.OutlineText`. Warm `ui.Window.headless(.Dark)` twice and `invalidate()` before counting allocations.
 
 - `draw` replays on event probes and `v.measure_text`/`measure_bytes` misses (up to `ui.engine.MAX_MEASURE_PASSES` = 4): no I/O, mutation or RNG; `return` exits only the block.
 - Never cache `StyleId` across frames. `v.hovered()`/`is_hovered`/`hover_within` rebuild `draw` instead of paint-only `hover_*`.
