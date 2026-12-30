@@ -695,6 +695,17 @@ UiMetal *ui_metal_create(void *layer, uint32_t w, uint32_t h, float scale, bool 
     (void)layer; (void)w; (void)h; (void)scale; (void)headless; return (UiMetal *)0x1;
 }
 void ui_metal_destroy(UiMetal *m) { (void)m; }
+static unsigned g_image_calls, g_image_frames;
+uint32_t ui_metal_upload_image(UiMetal *m, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    assert(m && image == (g_image_calls ? 7u : 0u));
+    assert(w == 1 && h == 1 && len == 4 && rgba[0] == 255 && rgba[3] == 128);
+    g_image_calls++;
+    return 7;
+}
+void ui_metal_release_image(UiMetal *m, uint32_t image) {
+    assert(m && image == 7 && g_image_calls == 2);
+    g_image_calls++;
+}
 static size_t g_metal_resizes = 0;
 static uint32_t g_metal_w = 0, g_metal_h = 0;
 static float g_metal_scale = 0.0f;
@@ -717,6 +728,10 @@ uint64_t ui_metal_render_frame(UiMetal *m, const QuadInst *q, uint32_t nq, const
     const StrokeInst *s, uint32_t ns, const ImageInst *im, uint32_t nim, const ClipRect *c, uint32_t nc,
     float sb, uint32_t fl) {
     (void)m; (void)q; (void)nq; (void)t; (void)nt; (void)ic; (void)nic; (void)r; (void)nr;
+    if (nim) {
+        assert(nim == 1 && im[0].image == 7 && nc == 1 && c[0].rect[2] == 16);
+        g_image_frames++;
+    }
     (void)b; (void)nb; (void)s; (void)ns; (void)im; (void)nim; (void)c; (void)nc; (void)sb; (void)fl; return 1;
 }
 void ui_metal_trace_sync_tx(UiMetal *m, uint32_t k, bool f, uint64_t t) { (void)m; (void)k; (void)f; (void)t; }
@@ -764,6 +779,21 @@ const char *blood_last_trap_msg(void) { return ""; }
 
 uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t b, uint64_t now, bool r, const void *t, uint64_t tn) {
     (void)r;
+    if (!g_image_calls) {
+        uint8_t pixel[] = {255, 0, 0, 128};
+        assert(!blood_ui_image(h, 0, pixel, 4, UINT64_MAX, 1));
+        assert(!blood_ui_image(h, UINT64_MAX, pixel, 4, 1, 1));
+        assert(blood_ui_image(h, 0, pixel, 4, 1, 1) == 7);
+        assert(blood_ui_image(h, 7, pixel, 4, 1, 1) == 7);
+        ImageInst tile = { .image = 7 };
+        ClipRect clip = { .rect = {0, 0, 16, 16} };
+        assert(!blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+            NULL, 0, &tile, UINT64_MAX, &clip, 1, 0, 0));
+        assert(blood_ui_present_frame(h, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+            NULL, 0, &tile, 1, &clip, 1, 0, 0));
+        assert(!blood_ui_image_release(h, 0) && !blood_ui_image_release(h, UI_MAX_IMAGES + 1));
+        assert(blood_ui_image_release(h, 7));
+    }
     if (g_clear_trap_on_event) {
         g_clear_trap_on_event = false;
         g_trap_code = 0;
@@ -888,6 +918,9 @@ int main(void) {
         s.window = win;
         [s layoutSubviews];
         assert(g_ev_count == 1 && g_evs[0].kind == Resize);
+        assert(g_image_calls == 3 && g_image_frames == 1);
+        assert(!blood_ui_image(s.handle, 0, NULL, 0, 1, 1));
+        assert(!blood_ui_image_release(s.handle, 7));
 
         // #513: Dragging (bit 4 = 16) forwards <7pt, >7pt horizontal, and >7pt vertical Move, ending with Up.
         g_ev_count = 0;
