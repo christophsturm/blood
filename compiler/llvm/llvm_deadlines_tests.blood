@@ -194,6 +194,17 @@ test "clang-23 accepts a budgeted body that pushes and still saves the heap dead
     }
 }
 
+test "clang accepts BudgetSteps relative to the clamped entry allowance" {
+    provide { std.os.Libc } {
+        let budget = BirBudget { max_steps: .Some(50), max_heap_allocs: .None, max_buffer_copies: .None }
+        let body = deadline_fn(0, [0], [], .Some(budget), [.PerfCounter { dst: 0, counter: .BudgetSteps }])
+        let wire = deadline_wire([ty_scalar(.U64)], [body])
+        let ir = emit_fn_unit(fixture_unit_input(wire, 0, .Own { limit: 50 }, false)?)?
+        assert ir.contains("sub i64 %__entry_sl, %ss_")
+        ir_judge(ir_judge_cc(), "deadline_steps", ir)?
+    }
+}
+
 /// `@budget(max_steps: N)` counts `@__blood_steps_left` down and traps: neither the body nor a
 /// caller that reaches it may be `memory(none)`, or LLVM may delete the call and its trap.
 test "a step budget writes the step counter, so neither its body nor its caller is memory(none)" {

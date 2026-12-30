@@ -320,6 +320,22 @@ test "native code: PerfCounter.StepsSpent reads the step countdown in dev images
     }
 }
 
+test "native code: BudgetSteps uses the frame's step address on arm64 and x64" {
+    let m = xt_base()
+    let f = xt_fn(0, .None, [], 1, [], [1], [xt_res([xt_inst(.PerfCounter { dst: 0, counter: .BudgetSteps })], 0)])
+    f.budget = .Some(BirBudget { max_steps: .Some(50), max_heap_allocs: .None, max_buffer_copies: .None })
+    f.counted = .Some(xt_counts(f))
+    m.functions.push(BirFunctionEntry { def: 0, function: f })
+    let sites = NativeProgram { owner: "budget", steps: .Own { limit: 50 } }
+    let arm = lower_dev_arm64(m, 0, [], sites.clone())?
+    let x = lower_dev_x64(move m, 0, [], move sites, .X86_64Linux)?
+    for image in [move arm, move x] {
+        let hits: u64 = 0
+        for r in image.relocs { if r.symbol.ends_with("blood_dev_steps_left_address") { hits += 1 } }
+        assert hits == 1
+    }
+}
+
 test "native trap: every BirTrapKind maps to trap_name and BoundsWithIndex stays distinct" {
     let seen = 0u64
     for row in TRAPS {

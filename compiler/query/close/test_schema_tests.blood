@@ -1296,13 +1296,16 @@ test "VM host-op checks pin process prerequisite detection" {
     assert inst_bir_op_nondet(compiler.BirOp.MonotonicNs { dst: 0 })
     assert inst_bir_op_nondet(compiler.BirOp.WallNs { dst: 0 })
     let counters = [
-        compiler.PerfCounter.NowNs, compiler.PerfCounter.HeapBytes, compiler.PerfCounter.Steps,
+        compiler.PerfCounter.NowNs, compiler.PerfCounter.HeapBytes, compiler.PerfCounter.Steps, .StepsSpent,
     ]
     for counter in counters {
         let op = compiler.BirOp.PerfCounter { dst: 0, counter }
         assert blood.link.rt_op_reads_host(op)
         assert inst_bir_op_nondet(op)
     }
+    let scoped = compiler.BirOp.PerfCounter { dst: 0, counter: .BudgetSteps }
+    assert !blood.link.rt_op_reads_host(scoped)
+    assert !inst_bir_op_nondet(scoped)
 }
 
 test "linked_vm_flags skips CheckedUnit reads for unreachable process siblings" {

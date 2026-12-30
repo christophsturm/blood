@@ -4152,6 +4152,47 @@ test "k2_run_truncate_revocation treats EPERM like Denied and keeps EIO as Other
         assert k2_run_revocation_state(runs_dir) is .Invalid
     }
 }
+
+test "K2 verdicts cache scoped step counts, invalidate measured edits and preserve raw reads" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "k2-verdict-steps")?
+        defer { std.os.remove_all(dir) ?? () }
+        let counters = """
+priv fn budget_steps() -> u64 = @intrinsic("budget_steps")
+pub fn std.perf.steps_spent() -> u64 = @intrinsic("steps_spent")
+@budget(max_steps: 10000)
+pub fn std.perf.measure(body: () -> ()) -> u64 {
+    body()
+    budget_steps()
+}
+"""
+        assert qv2_std_source(dir, "${KF_ASSERTS_SHIM}${counters}")? == 0
+        let app = kv_app(dir)?
+        let suite = """
+namespace app
+test "count" { assert (std.perf.measure() { let _ = add_forty(1) }) > 0 }
+test "raw" { let _ = std.perf.measure() { let _ = std.perf.steps_spent() } }
+test "other" { assert double(1) == 2 }
+"""
+        std.sys.Fs.write("$app/src/suite_tests.blood", std.bytes.of_str(suite))?
+        let disk = blood.drive_core.system_disk()
+        let first = kv_remembered(mut disk, dir, app, TestRequest {})?
+        assert first.ok && first.executed == 3
+        for choice in first.choices {
+            if choice.name == "app.count" {
+                assert choice.tier is .Some(.TargetPure) && choice.engine_bound
+            } else if choice.name == "app.raw" {
+                assert choice.tier is .Some(t) && !t.cacheable()
+            } else { assert choice.tier is .Some(.Pure) && !choice.engine_bound }
+        }
+        let warm = kv_remembered(mut disk, dir, app, TestRequest {})?
+        assert warm.ok && warm.cached == 2 && kv_cached(warm, "app.count") && !kv_cached(warm, "app.raw")
+        kv_helpers(app, "x + 41u64", "x * 2u64")?
+        let edited = kv_remembered(mut disk, dir, app, TestRequest {})?
+        assert edited.ok && edited.cached == 1 && kv_cached(edited, "app.other")
+    }
+}
+
 test "K2 verdicts: engine-bound cones stay on one engine and reject VM-to-native cutover replay" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "k2-verdict-engine-bound")?

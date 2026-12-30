@@ -315,7 +315,7 @@ priv fn bir_no_write(op: compiler.BirOp) -> bool {
         | compiler.BirOp.BlackBox | compiler.BirOp.LaneBinary | compiler.BirOp.LaneSplat | compiler.BirOp.LaneGet
         | compiler.BirOp.ContractBegin | compiler.BirOp.ContractEnd | compiler.BirOp.UnwindBegin | compiler.BirOp.InterruptTake | compiler.BirOp.CpuHas | compiler.BirOp.UnwindEnd
         | compiler.BirOp.TraceFail | compiler.BirOp.MonotonicNs | compiler.BirOp.WallNs
-        | compiler.BirOp.PerfCounter { counter: compiler.PerfCounter.HeapAllocs | compiler.PerfCounter.HeapBytes | compiler.PerfCounter.BufferCopies | compiler.PerfCounter.Steps | compiler.PerfCounter.StepsSpent, .. }
+        | compiler.BirOp.PerfCounter { counter: .HeapAllocs | .HeapBytes | .BufferCopies | .Steps | .StepsSpent | .BudgetSteps, .. }
         | compiler.BirOp.TestCheck | compiler.BirOp.TargetLinux | compiler.BirOp.TypeSize | compiler.BirOp.SiteHere | compiler.BirOp.MakeStruct
         | compiler.BirOp.RtCellAddr | compiler.BirOp.CurrentTid | compiler.BirOp.TargetOs | compiler.BirOp.RtSlicePtr | compiler.BirOp.Crc32Ieee
         | compiler.BirOp.MakeTuple | compiler.BirOp.MakeArrayRepeat | compiler.BirOp.ExtractField | compiler.BirOp.MakeEnum

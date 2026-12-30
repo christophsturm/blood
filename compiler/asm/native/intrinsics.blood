@@ -41,7 +41,7 @@ fn NativeCode.perf(mut c: NativeCode, b: NativeBody, dst: u32, counter: PerfCoun
     match counter {
         // The budget is a countdown, not a monotonic step counter.
         .Steps => c.imm(ret, 0)
-        // The countdown starts at all ones, so that minus what is left is the steps spent since.
+        // This raw reading includes any allowance held back by enclosing budgets.
         .StepsSpent => {
             if !b.dev { fail NativeGap.Op(.PerfCounter) }
             c.call_sym("blood_dev_steps_left_address")
@@ -49,6 +49,14 @@ fn NativeCode.perf(mut c: NativeCode, b: NativeBody, dst: u32, counter: PerfCoun
             c.imm(.Tmp, 0xffff_ffff_ffff_ffff)
             c.sub(.Tmp, .Ptr)
             c.mov(ret, .Tmp)
+        }
+        .BudgetSteps => {
+            if !(b.sites.steps is .Own) { fail NativeGap.Op(.PerfCounter) }
+            let at = b.frame.deadlines
+            c.ld(.Ptr, .Fp, at + 16)
+            c.ld(.Ptr, .Ptr, 0)
+            c.ld(ret, .Fp, at + 40)
+            c.sub(ret, .Ptr)
         }
         .NowNs => {
             if !b.dev { fail NativeGap.Op(.PerfCounter) }
