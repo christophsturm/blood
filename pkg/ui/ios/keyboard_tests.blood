@@ -16,3 +16,13 @@ test "single-line declarations carry independent keyboard traits to the UIKit ed
     assert keyboard_bits(v.fields[2].keyboard) == 267
     assert keyboard_bits(v.fields[3].keyboard) == 0
 }
+
+test "the kit keeps both the visible hint and the field's keyboard traits" {
+    let v = ui.View.new<u8>(12, 300.0, 240.0)
+    let f = ui.TextField {}
+    let url = ui.KeyboardTraits { kind: .Url, capitalization: .None, return_key: .Go }
+    v.begin()
+    ui.kit.field_with_hint(mut v, "address", "Repository", f, .Dark, "owner/project", |move _x| 0u8, url)
+    assert v.fields[0].keyboard == url && v.fields[0].value_len == 0
+    assert v.decl.text_len[v.fields[0].node.to_u64()] == 13
+}
