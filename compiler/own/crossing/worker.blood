@@ -238,9 +238,16 @@ priv fn cx_layer_violation(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, self_row: Opt
                 match sig.node {
                     .Service { origin, foreign: true, shareable, .. } =>
                         if !shareable { return .Some(blood.WorkerViolation.UnsharedExtern { origin }) }
-                    .Layer { services, needs, state, cleanups, .. } => {
+                    .Layer { services, params, needs, state, cleanups, .. } => {
                         let strict: ServiceCrossing = if req is .Scoped && cx_layer_is_tasks(env, row, services) { .Shareable } else { req }
                         inner_req = strict
+                        if blood.layer_has_mut_param(params) {
+                            let fname = if state.len() != 0 { state[0].name.clone() } else { "param 0" }
+                            if strict is .Stateless {
+                                return .Some(.DetachedLayerState { field: fname })
+                            }
+                            return .Some(blood.WorkerViolation.LayerState { field: fname })
+                        }
                         if blood.layer_has_state(sig) {
                             if strict is .Stateless {
                                 return .Some(.DetachedLayerState { field: state[0].name.clone() })

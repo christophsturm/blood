@@ -225,6 +225,7 @@ pub fn assign_place(env: Env, mut s: State, r: Request) -> AssignTarget fails { 
     match env.d.exprs[i] {
         std.meta.ExprNode.Local { name } => {
             let b = binding(r.scope, name, at)?
+            provide_mut_borrow_check(s, r, b.local, at)?
             if b.binder is blood.Binder.View {
                 fail reject(at, blood.Code.CannotMutateImmutableBorrow, view_mut_reject_args(env, s, b.local, name, "written through"))
             }
@@ -232,6 +233,7 @@ pub fn assign_place(env: Env, mut s: State, r: Request) -> AssignTarget fails { 
         }
         std.meta.ExprNode.Param { index } => {
             if index >= s.param_count { fail reject(at, blood.Code.UnboundName, [blood.DiagArg.Num { n: index.to_u64() }]) }
+            provide_mut_borrow_check(s, r, index, at)?
             AssignTarget.Place { node: assign_local(mut s, index, r.expr)? }
         }
         std.meta.ExprNode.Field { base, field } => AssignTarget.Place { node: assign_field(env, mut s, r, base, field)? }

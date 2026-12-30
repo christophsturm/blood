@@ -6,26 +6,12 @@ namespace blood.check;
 /// (`name` is `"param N"` and `init` is `None`); `None` for a `let` field. Identifiers never hold
 /// a space, so retained parameter slots cannot collide with written `let` names.
 pub fn layer_state_param_index(f: blood.SigStateField) -> Option<u64> {
-    let n = f.name.len
-    if f.init is Option.Some || n < 7 || n > 16 || !f.name.starts_with("param ") { return Option.None }
-    let d0 = f.name.byte(6)
-    if d0 < '0' || d0 > '9' || (n > 7 && d0 == '0') { return Option.None }
-    let idx: u64 = (d0 - '0').to_u64()
-    for i in 7..n {
-        let b = f.name.byte(i)
-        if b < '0' || b > '9' { return Option.None }
-        idx = idx * 10 + (b - '0').to_u64()
-    }
-    Option.Some(idx)
+    blood.layer_state_param_index(f)
 }
 
 /// How many leading entries of `SigNode.Layer.state` are retained constructor parameters.
 pub fn layer_state_param_count(state: Vec<blood.SigStateField>) -> u64 {
-    let count: u64 = 0
-    for f in state {
-        if layer_state_param_index(f) is Option.Some { count += 1u64 } else { break }
-    }
-    count
+    blood.layer_state_param_count(state)
 }
 
 /// Index in `SigNode.Layer.state` of retained constructor parameter `param`, or `None` if it was
@@ -59,7 +45,7 @@ priv fn sn_step_param_ref(d: blood.Def, e: std.meta.Expr, sig_params: Vec<blood.
     let Option.Some(index) = sn_slot_ref(d, inner, sig_params.len()) else { return Option.None }
     let p = index.to_u64()
     if is_move {
-        if sig_params[p].binder is blood.Binder.View {
+        if sig_params[p].binder is blood.Binder.View | blood.Binder.Mut {
             fail blood.Rejected { diags: [blood.Diag { site: blood.Site.Expr { id: e.id.to_u32() }, code: blood.Code.MovedReadParam, args: [blood.DiagArg.Num { n: p }] }] }
         }
         if !(sig_params[p].binder is blood.Binder.Move) { return Option.None }
@@ -546,12 +532,18 @@ priv fn sn_layer_steps_ix(d: blood.Def, deps: blood.Sigs, sig_params: Vec<blood.
     }
     if cleanup_failed { fail sig_gap(.LayerStep) }
     let state: Vec<blood.SigStateField> = []
+    let has_mut = false
     for p in 0..base {
+        if sig_params[p].binder is blood.Binder.Mut { has_mut = true }
         if !param_moved[p] {
             state.push(blood.SigStateField { name: "param ${p}", ty: sig_params[p].ty, init: Option.None })
         }
     }
     state.append_move(move lets)
+    if has_mut {
+        let u8_ty = blood.check.sig_type_intern_owned(mut types, mut ix, blood.TyNode.Int { signed: false, bits: 8 })?
+        state.push(blood.SigStateField { name: blood.LAYER_ACTIVE_GUARD_NAME, ty: u8_ty, init: Option.None })
+    }
     (state, cleanups)
 }
 

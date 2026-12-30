@@ -213,7 +213,7 @@ priv fn plan_bind_refs(mut ps: PlanTyState, g: blood.cfg.Cfg, env: blood.Sigs, m
                     let written = conventions.len() - state_n
                     if call_written_arity(env, callee) is .Some(n) && written != n { fail plan_gap(blood.Feature.Service) }
                     for k in written..conventions.len() {
-                        if !(conventions[k] is blood.Binder.View) { fail plan_gap(blood.Feature.Service) }
+                        if !(conventions[k] is blood.Binder.View | blood.Binder.Mut) { fail plan_gap(blood.Feature.Service) }
                     }
                 }
                 let target: blood.UnitRef = match callee {

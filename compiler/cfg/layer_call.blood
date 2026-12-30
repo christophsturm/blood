@@ -175,7 +175,7 @@ pub fn forward_call(env: blood.Sigs, evs: Vec<blood.Evidence>, call: Op, target:
     let passed: Vec<Arg> = []
     let modes: Vec<blood.Binder> = []
     for i in 0..args.len() {
-        if i >= explicit && !(conventions[i] is .View) { fail cfg_malformed() }
+        if i >= explicit && !(conventions[i] is .View | .Mut) { fail cfg_malformed() }
         if i < explicit || (i >= first && i < first + kept) {
             passed.push(args[i])
             modes.push(conventions[i])

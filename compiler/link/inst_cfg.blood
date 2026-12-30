@@ -157,7 +157,7 @@ priv struct InstEvTyEntry {
 
 priv struct InstEvTyMemo {
     priv entries: Map<u64, InstEvTyEntry> = Map.new<u64, InstEvTyEntry>()
-    priv pool: Vec<blood.TyId> = []
+    priv pool: Vec<(blood.TyId, blood.Binder)> = []
     priv children: Vec<u64> = []
 }
 
@@ -176,11 +176,15 @@ priv fn inst_ev_state_tys_prep(evidence: Vec<blood.Evidence>, id: blood.Evidence
     let sig = env.sig_view(row.to_u64())
     let own_start: u64 = 0u64
     let own_len: u64 = 0u64
-    if sig.node is blood.SigNode.Layer { state, .. } && state.len() != 0 {
+    if sig.node is blood.SigNode.Layer { params, state, .. } && state.len() != 0 {
         if state.len() > MAX_INST_EV_STATES || memo.pool.len() > MAX_INST_EV_STATES - state.len() { fail inst_ev_unsupported() }
         let map = instance_pool_rebased_with(sig.types, slot, args, mut types, mut ix)?
         own_start = memo.pool.len()
-        for f in state { memo.pool.push(instance_at(map, blood.Ordinal.index(f.ty).to_u32())?) }
+        for fi in 0..state.len() {
+            let fty = instance_at(map, blood.Ordinal.index(state[fi].ty).to_u32())?
+            let fbinder = blood.layer_state_field_binder(params, state, fi)
+            memo.pool.push((fty, fbinder))
+        }
         own_len = state.len()
     }
     if inner.len() == 0 {
@@ -219,7 +223,7 @@ priv fn inst_ev_state_tys_prep(evidence: Vec<blood.Evidence>, id: blood.Evidence
     entry
 }
 
-priv fn inst_ev_state_tys_emit(entry: InstEvTyEntry, memo: InstEvTyMemo, mut out: Vec<blood.TyId>) fails { blood.Unsupported } {
+priv fn inst_ev_state_tys_emit(entry: InstEvTyEntry, memo: InstEvTyMemo, mut out: Vec<(blood.TyId, blood.Binder)>) fails { blood.Unsupported } {
     if entry.total_len == 0u64 { return }
     for k in entry.own_start..(entry.own_start + entry.own_len) { out.push(memo.pool[k]) }
     for k in entry.ch_start..(entry.ch_start + entry.ch_len) {
@@ -228,12 +232,17 @@ priv fn inst_ev_state_tys_emit(entry: InstEvTyEntry, memo: InstEvTyMemo, mut out
     }
 }
 
-priv fn inst_ev_state_tys_with_ix(evidence: Vec<blood.Evidence>, id: blood.EvidenceId, env: blood.Sigs, mut types: blood.Types, mut ix: blood.check.TypeInterner, depth: u32, mut memo: InstEvTyMemo, used: u64) -> Vec<blood.TyId> fails { blood.Unsupported } {
+priv fn inst_ev_state_fields_with_ix(evidence: Vec<blood.Evidence>, id: blood.EvidenceId, env: blood.Sigs, mut types: blood.Types, mut ix: blood.check.TypeInterner, depth: u32, mut memo: InstEvTyMemo, used: u64) -> Vec<(blood.TyId, blood.Binder)> fails { blood.Unsupported } {
     let entry = inst_ev_state_tys_prep(evidence, id, env, mut types, mut ix, depth, mut memo)?
     if used > MAX_INST_EV_STATES || entry.total_len > MAX_INST_EV_STATES - used { fail inst_ev_unsupported() }
-    let out: Vec<blood.TyId> = []
+    let out: Vec<(blood.TyId, blood.Binder)> = []
     inst_ev_state_tys_emit(entry, memo, mut out)?
     out
+}
+
+priv fn inst_ev_state_tys_with_ix(evidence: Vec<blood.Evidence>, id: blood.EvidenceId, env: blood.Sigs, mut types: blood.Types, mut ix: blood.check.TypeInterner, depth: u32, mut memo: InstEvTyMemo, used: u64) -> Vec<blood.TyId> fails { blood.Unsupported } {
+    let fields = inst_ev_state_fields_with_ix(evidence, id, env, mut types, mut ix, depth, mut memo, used)?
+    [f.0 for f in fields]
 }
 
 priv fn inst_ev_state_tys_with(evidence: Vec<blood.Evidence>, id: blood.EvidenceId, env: blood.Sigs, mut types: blood.Types, depth: u32, mut memo: InstEvTyMemo, used: u64) -> Vec<blood.TyId> fails { blood.Unsupported } {
@@ -570,7 +579,9 @@ priv fn inst_state_index_init(mut ix: InstStateIndex, g: blood.cfg.Cfg) {
 
 /// A whole-local view acquired at its consuming call or closure construction.
 priv fn inst_cfg_state_site(mut g: blood.cfg.Cfg, local: blood.LocalId, op: blood.cfg.OpId) -> blood.cfg.UseId {
-    let ty = g.locals.rows[blood.Ordinal.index(local)].ty
+    let li = blood.Ordinal.index(local)
+    let ty = g.locals.rows[li].ty
+    let how: blood.cfg.Use = if g.locals.rows[li].binder is blood.Binder.Mut { blood.cfg.Use.Mut } else { blood.cfg.Use.View }
     let root = blood.cfg.Root.Local { local }
     let path = for i: u64 in 0..g.paths.rows.len() {
         if g.paths.rows[i].root == root && g.paths.rows[i].steps.len() == 0 { break blood.Ordinal.of<blood.cfg.PathId>(i) }
@@ -579,7 +590,7 @@ priv fn inst_cfg_state_site(mut g: blood.cfg.Cfg, local: blood.LocalId, op: bloo
         if g.places.rows[i].path == path && g.places.rows[i].ty == ty { break blood.Ordinal.of<blood.cfg.PlaceId>(i) }
     } else { blood.push_id(mut g.places, blood.cfg.Place { root, steps: [], ty, path, up: Option.None }) }
     let site: blood.cfg.UseId = blood.Ordinal.of(g.uses.rows.len())
-    blood.Column.append(mut g.uses, blood.cfg.UseSite { place, how: blood.cfg.Use.View, op })
+    blood.Column.append(mut g.uses, blood.cfg.UseSite { place, how, op })
     site
 }
 
@@ -589,6 +600,7 @@ priv fn inst_cfg_state_site_with(mut g: blood.cfg.Cfg, mut ix: InstStateIndex, l
     if !ix.ready { inst_state_index_init(mut ix, g) }
     let d = li - ix.from
     let ty = g.locals.rows[li].ty
+    let how: blood.cfg.Use = if g.locals.rows[li].binder is blood.Binder.Mut { blood.cfg.Use.Mut } else { blood.cfg.Use.View }
     let root = blood.cfg.Root.Local { local }
     let path: blood.cfg.PathId = if ix.paths[d] != std.u32.MAX {
         blood.Ordinal.of(ix.paths[d].to_u64())
@@ -605,7 +617,7 @@ priv fn inst_cfg_state_site_with(mut g: blood.cfg.Cfg, mut ix: InstStateIndex, l
         id
     }
     let site: blood.cfg.UseId = blood.Ordinal.of(g.uses.rows.len())
-    blood.Column.append(mut g.uses, blood.cfg.UseSite { place, how: blood.cfg.Use.View, op })
+    blood.Column.append(mut g.uses, blood.cfg.UseSite { place, how, op })
     site
 }
 
@@ -679,7 +691,6 @@ priv fn inst_self_calls_here(callee: blood.Callee, mut types: Vec<blood.TyId>, m
 
 /// Read-only instantiation maps and enclosing scope shared across `inst_cfg_graph`
 /// and `inst_cfg_closure`.
-@derive(Copy)
 priv struct InstCfgCtx {
     priv map: view Vec<blood.TyId>
     priv evmap: view Vec<blood.EvidenceId>
@@ -687,6 +698,7 @@ priv struct InstCfgCtx {
     priv own: view Vec<blood.EvidenceId>
     priv bound_locals: view Vec<Vec<Vec<u32>>>
     priv state_tys: view Vec<blood.TyId>
+    priv state_binders: view Vec<blood.Binder>
     priv from: u32
     priv env: view blood.Sigs
     priv self_def: view blood.Hash
@@ -758,13 +770,13 @@ priv fn inst_cfg_graph(
         let lrows: Vec<blood.cfg.CfgLocal> = Vec.with_capacity(n_old + ctx.state_tys.len())
         for i: u64 in 0..n_old {
             if i == from_u {
-                for si: u64 in 0..ctx.state_tys.len() { lrows.push(blood.cfg.CfgLocal { ty: ctx.state_tys[si], binder: blood.Binder.View }) }
+                for si: u64 in 0..ctx.state_tys.len() { lrows.push(blood.cfg.CfgLocal { ty: ctx.state_tys[si], binder: ctx.state_binders[si] }) }
             }
             let l = old_locals[i]
             lrows.push(blood.cfg.CfgLocal { ty: instance_at(ctx.map, blood.Ordinal.index(l.ty).to_u32())?, ..l })
         }
         if from_u == n_old {
-            for si: u64 in 0..ctx.state_tys.len() { lrows.push(blood.cfg.CfgLocal { ty: ctx.state_tys[si], binder: blood.Binder.View }) }
+            for si: u64 in 0..ctx.state_tys.len() { lrows.push(blood.cfg.CfgLocal { ty: ctx.state_tys[si], binder: ctx.state_binders[si] }) }
         }
         g.locals = blood.Column.from_rows(move lrows)
     }
@@ -847,7 +859,7 @@ priv fn inst_cfg_graph(
                                 InstStateArg.Local { id } => {
                                     let site = inst_cfg_state_site_with(mut g, mut state_ix, blood.Ordinal.of(id.to_u64()), blood.Ordinal.of(i))
                                     args.push(blood.cfg.Arg.Site { site })
-                                    conventions.push(blood.Binder.View)
+                                    conventions.push(g.locals.rows[id.to_u64()].binder)
                                 }
                                 InstStateArg.Read { .. } => fail link_stop(LinkStop.BadInstance)
                             }
@@ -866,7 +878,7 @@ priv fn inst_cfg_graph(
                             InstStateArg.Local { id } => {
                                 let site = inst_cfg_state_site_with(mut g, mut state_ix, blood.Ordinal.of(id.to_u64()), blood.Ordinal.of(i))
                                 all.push(blood.cfg.Arg.Site { site })
-                                modes.push(blood.Binder.View)
+                                modes.push(g.locals.rows[id.to_u64()].binder)
                             }
                             InstStateArg.Read { offset } => { all.push(args[written + offset]); modes.push(conventions[written + offset]) }
                         }
@@ -1052,12 +1064,13 @@ priv fn inst_cfg_captures(mut g: blood.cfg.Cfg, from: u32, delta: u32) {
                 }
                 if used {
                     let local: blood.LocalId = blood.Ordinal.of(from_u + d)
+                    let cap_mode = g.locals.rows[from_u + d].binder
                     if crows[i].capture_modes.len() == 0 {
                         let cap_len = crows[i].captures.len()
                         crows[i].capture_modes = Vec.filled(cap_len, blood.Binder.View)
                     }
                     crows[i].captures.push(local)
-                    crows[i].capture_modes.push(blood.Binder.View)
+                    crows[i].capture_modes.push(cap_mode)
                     seen[base + d] = true
                     changed = true
                 }
@@ -1096,12 +1109,13 @@ priv fn inst_cfg_fact_captures(mut g: blood.cfg.Cfg, from: u32, delta: u32) {
         for l: u64 in from.to_u64()..(from + delta).to_u64() {
             let local: blood.LocalId = blood.Ordinal.of(l)
             if !cl.captures.contains(local) && inst_cfg_state_used(cl.body, local, cl.body.closures) {
+                let cap_mode = g.locals.rows[l].binder
                 if cl.capture_modes.len() == 0 {
                     let cap_len = cl.captures.len()
                     cl.capture_modes = Vec.filled(cap_len, blood.Binder.View)
                 }
                 cl.captures.push(local)
-                cl.capture_modes.push(blood.Binder.View)
+                cl.capture_modes.push(cap_mode)
             }
         }
     }
@@ -1152,21 +1166,22 @@ priv fn instantiate_cfg(move template: blood.cfg.Cfg, inst: blood.Instance, env:
     let evmap = instance_proofs(g.evidence, map, bounds, mut evidence)?
     let from = g.header.param_count
     let state_tys: Vec<blood.TyId> = []
+    let state_binders: Vec<blood.Binder> = []
     let bound_locals: Vec<Vec<Vec<u32>>> = Vec.with_capacity(bounds.len())
     let ev_memo = InstEvTyMemo {}
     for row in bounds {
         let lids: Vec<Vec<u32>> = Vec.with_capacity(row.len())
         for eid in row {
-            let fields = inst_ev_state_tys_with_ix(evidence, eid, env, mut types, mut ix, 0u32, mut ev_memo, state_tys.len())?
+            let fields = inst_ev_state_fields_with_ix(evidence, eid, env, mut types, mut ix, 0u32, mut ev_memo, state_tys.len())?
             let ls: Vec<u32> = Vec.with_capacity(fields.len())
-            for t in fields { ls.push(from + state_tys.len().to_u32()); state_tys.push(t) }
+            for (t, b) in fields { ls.push(from + state_tys.len().to_u32()); state_tys.push(t); state_binders.push(b) }
             lids.push(ls)
         }
         bound_locals.push(lids)
     }
     let own: Vec<blood.EvidenceId> = Vec.with_capacity(own_len)
     for row in bounds { own.append_copy(row) }
-    let ctx = InstCfgCtx { map, evmap, own_args: args, own, bound_locals, state_tys, from, env, self_def }
+    let ctx = InstCfgCtx { map, evmap, own_args: args, own, bound_locals, state_tys, state_binders, from, env, self_def }
     let self_slot: Option<u16> = .None
     inst_cfg_graph(mut g, move types, ctx, .KeepHere, mut self_slot, mut evidence)?
     inst_share_evidence(mut g, move evidence)

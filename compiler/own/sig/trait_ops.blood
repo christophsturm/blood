@@ -28,9 +28,14 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
         else { changes.push(Vec.new<blood.ParamPath>()) }
     }
     for i: u64 in method.params.len()..args.len() {
-        if i >= conventions.len() || conventions[i] != blood.Binder.View { fail sg_malformed(n) }
+        if i >= conventions.len() || !(conventions[i] is blood.Binder.View | blood.Binder.Mut) { fail sg_malformed(n) }
         reads.push([sg_whole(i)])
-        changes.push([])
+        if conventions[i] is blood.Binder.Mut {
+            let formal = sg_arg_ty(g, args[i])
+            changes.push(mut_formal_changes(g, env, i, formal))
+        } else {
+            changes.push([])
+        }
     }
     let eff_rows = match effective_op_from(env, row, method) {
         EffectiveFrom.Rows { rows } => rows
