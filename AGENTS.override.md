@@ -62,6 +62,12 @@ This checkout is Christoph's working copy of upstream Blood. `AGENTS.md` holds u
 
 There is no standard local variant of `AGENTS.md`, so this file is the one source and each agent gets a pointer to it, all committed on `local`: `CLAUDE.md` imports it for Claude Code, and `AGENTS.override.md` serves Codex (a generated copy of `AGENTS.md` followed by this file, because Codex reads the override instead of `AGENTS.md`). After editing this file, or after upstream changes `AGENTS.md`, run `cat AGENTS.md AGENTS.local.md > AGENTS.override.md` and commit both on `local`.
 
+## GitHub
+
+**Agents must never post to GitHub.** Only Christoph publishes. Treat issues, comments, pull requests, reviews, discussions and reactions as read-only in every repository. Never create, edit or delete them, directly or through another agent, tool or API.
+
+Even when asked to file an issue or reply, give Christoph a draft in chat or a local file to post himself. This also applies when upstream rules require a `pain` or `debt` issue. Reading and searching GitHub is fine.
+
 ## Parallel bug fixes
 
 **Reserve the primary checkout for integration.** It is the first entry in `git worktree list`. Keep it on `integration`. One agent owns a batch there from collecting handoffs through verifying the installed build. The role can pass to another agent between batches. No agent needs to stay running.
@@ -72,7 +78,7 @@ There is no standard local variant of `AGENTS.md`, so this file is the one sourc
 
 ## The model
 
-- `origin` is `anomalyco/blood`, read-only for us. Upstream takes issues, not outside pull requests, and ignores pasted patches. Never push to any remote, file an upstream issue or comment on one unless Christoph asks in that conversation.
+- `origin` is `anomalyco/blood` and stays read-only. Upstream accepts issues and ignores pasted patches. Push to a fork only when Christoph explicitly requests that Git push in the current conversation. A push request never authorizes a GitHub post.
 - `dev` is a plain copy of `origin/dev`. Never commit on it.
 - `local` is `dev` plus our rule files and skills, and nothing else: this file, `AGENTS.override.md`, the extra line in `CLAUDE.md`, and `.agents/skills/` (with the `.claude/skills` links). No code. Every other branch of ours is built on it, so every branch carries the rules.
 - Each change lives on its own branch cut from `local`, one branch per upstream issue (filed or planned), so each can be described and dropped on its own. Inspect it with `git diff local...<branch>`. For a dependent branch, use its parent in place of `local`.
