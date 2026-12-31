@@ -36,7 +36,7 @@ Even when asked to file an issue or reply, give Christoph a draft in chat or a l
 | `tree-sitter-custom-grammars` | `integration` | `bstb_from_parser_c`, `parser_set_custom_scanner`, `apps/ts-corpus` | pkg + apps | not filed |
 | `perf-heap-live-counter` | `integration` | `std.perf.heap_live_bytes()`, `heap_live_blocks()` | std only | not filed, upstream #2912 is related |
 | `pure-ui-tests` | `ui-integration` | `ui.Headless` sessions and `Tape.replay` / `replay_with` for cacheable UI tests | pkg/ui + docs + lint config | #10874, filed 2026-12-28 |
-| `mut-layer-params` | `integration` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | not filed |
+| `mut-layer-params` | `integration` | Lexically scoped `mut` parameters on `layer` declarations in `provide` with re-entrancy guard and `Pure`/`TargetPure` classification | compiler | #13389, filed 2026-12-31 |
 | `ui-ios-images` | `ui-integration` | Upload, replace and release Metal images during the iOS event callback | pkg/ui | not filed |
 | `ui-ios-text-clipboard` | `ui-integration` | Read and write text on an active UIKit surface | pkg/ui | not filed |
 | `ui-ios-field-edits` | `ui-integration` | Route UIKit commits and marked text into the current single-line field | pkg/ui + migration | not filed |
