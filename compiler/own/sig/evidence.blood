@@ -41,7 +41,13 @@ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
     if safe_nodes.contains(a) { return true }
     let node = try { tm_node(dh, types, env, 0, m, a.home, a.ty)? } catch { blood.Unsupported { .. } => return false }
     match node {
-        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float => true
+        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => true
+        blood.TyNode.Buf { elem } => {
+            visits += 1u64
+            if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, a.home, elem, depth + 1u32) { return false }
+            let _ = safe_nodes.insert(a)
+            true
+        }
         blood.TyNode.Array { elem, .. } => {
             visits += 1u64
             if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, a.home, elem, depth + 1u32) { return false }
@@ -81,15 +87,15 @@ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
             visiting.push(id)
             let scope = m.keys[ki].scope
             let ok = match sig.node {
-                blood.SigNode.Struct { fields, interior_mut, .. } => {
-                    if interior_mut { false } else {
+                blood.SigNode.Struct { fields, ownership, interior_mut, .. } => {
+                    if interior_mut || ownership.is_linear() { false } else {
                         for f in fields {
                             if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, id, f.ty, depth + 1u32) { break false }
                         } else { true }
                     }
                 }
-                blood.SigNode.Enum { variants, .. } => {
-                    if scope is VariantScope.One { index: v } && v >= variants.len() { false } else {
+                blood.SigNode.Enum { variants, ownership, .. } => {
+                    if ownership.is_linear() || (scope is VariantScope.One { index: v } && v >= variants.len()) { false } else {
                         for vi in 0..variants.len() {
                             if scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi) {
                                 let v_ok = for f in variants[vi].fields {
@@ -146,6 +152,12 @@ priv fn ty_plain_state(grants: TypeGrants, types: blood.Types, env: blood.Sigs, 
     let has_param = try { tm_walk_basic(grants, types, env, 0, TypeQ.HasParam, mut m, mut root, home, ty, 0, 0)?.value == 1 }
         catch { blood.Unsupported { .. } => return false }
     if has_param { return false }
+    state_data_ok(grants, types, env, mut m, home, ty)
+}
+
+/// The handle check is common to plain state and protected data. The plain-state
+/// caller additionally enforces bitwise, implicit Copy before permitting this walk.
+priv fn state_data_ok(grants: TypeGrants, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, home: u32, ty: blood.TyId) -> bool {
     let safe_frames: Set<u32> = Set.new()
     let safe_nodes: Set<ArgKey> = Set.new()
     let visiting: Vec<u32> = []
@@ -153,16 +165,46 @@ priv fn ty_plain_state(grants: TypeGrants, types: blood.Types, env: blood.Sigs, 
     sg_ty_no_handle(grants.def_hash, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, home, ty, 0)
 }
 
+/// Rows for the two linear holders, authenticated by the instance query. These are
+/// local to its signature table and never enter an ownership or worker summary.
+@derive(Copy)
+pub struct LayerSyncRows {
+    pub shared: u32
+    pub mutex: u32
+}
+
+/// An opaque borrowed Shared<Mutex<T>> can carry owned data, but never a raw handle,
+/// another cell, a borrow or an unknown payload. The closed test must still verify
+/// every actual operation, including construction, release and the callback body.
+priv fn shared_mutex_state(grants: TypeGrants, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, home: u32, ty: blood.TyId, rows: LayerSyncRows) -> bool fails { blood.Unsupported } {
+    if !sg_frame_table_ok(env, m, home) { return false }
+    let dh = grants.def_hash
+    let arg = tm_arg(dh, types, env, 0, m, home, ty)?
+    for expected in [rows.shared, rows.mutex] {
+        let id = tm_open(dh, types, env, 0, mut m, arg)?
+        let .Sig { row } = m.keys[id].table else { return false }
+        if row != expected || m.keys[id].args.len() != 1 || env.shell(row.to_u64()) is .Some { return false }
+        let sig = env.sig_view(row.to_u64())
+        if sig.generics.len() != 1 || !(sig.node is .Struct { ownership: .Linear, .. }) { return false }
+        arg = m.keys[id].args[0]
+    }
+    state_data_ok(grants, types, env, mut m, arg.home, arg.ty)
+}
+
 /// Whether every trailing layer-state parameter in `g` (`from_param..g.header.param_count`)
-/// satisfies `ty_plain_state`. Fails closed (`false`) on out-of-range counts or types.
-pub fn layer_state_params_plain(g: blood.cfg.Cfg, env: blood.Sigs, from_param: u64) -> bool {
+/// satisfies `ty_plain_state` or is an opaque mutex view in a verified instance.
+/// Fails closed on out-of-range counts or types.
+pub fn layer_state_params_plain(g: blood.cfg.Cfg, env: blood.Sigs, from_param: u64, sync: Option<LayerSyncRows> = .None) -> bool {
     let pc = g.header.param_count.to_u64()
     if from_param > pc || pc > g.locals.rows.len() { return false }
     if from_param == pc { return true }
     let grants = type_grants(g.header.hash, g.types, env, g.evidence, g.header.linear_params)
     let memo = type_memo_new()
     for i in from_param..pc {
-        if !ty_plain_state(grants, g.types, env, mut memo, 0, g.locals.rows[i].ty) { return false }
+        let p = g.locals.rows[i]
+        if ty_plain_state(grants, g.types, env, mut memo, 0, p.ty) { continue }
+        let .Some(rows) = sync else { return false }
+        if !(p.binder is .View) || !(shared_mutex_state(grants, g.types, env, mut memo, 0, p.ty, rows) ?? false) { return false }
     }
     true
 }
@@ -171,7 +213,7 @@ pub fn layer_state_params_plain(g: blood.cfg.Cfg, env: blood.Sigs, from_param: u
 priv enum CalleeOpKind { None, ServiceOp, TraitOp { op: u32 }, Invalid }
 
 @derive(Copy)
-priv enum SlotSigCheck { Skip, Require }
+priv enum SlotSigCheck { Skip, Require, Instance(LayerSyncRows) }
 
 @derive(Copy)
 priv enum SplicedPrecheck { Empty, Invalid, HasEvidence }
@@ -306,7 +348,7 @@ priv fn evidence_node_valid(
 }
 
 /// Whether evidence row `ev` and every nested `inner` row are resolved providers carrying only
-/// plain layer state (matching `ty_plain_state`), zero layer ambient caps, and no built-in host
+/// plain layer state (or verified shared mutexes in instance mode), zero ambient caps, and no host
 /// I/O layer lineage (`sg_is_host_io_layer`). Accepts `Layer` (`args.len() == generics.len()`),
 /// `Impl` (`args.len() == generics.len()`, in-range `role` `TraitOp` `op`, matching `op_needs`
 /// length when non-empty, requiring `bounds + impl_needs_union`, plus `bounds + impl_op_needs(op)`
@@ -345,7 +387,9 @@ priv fn sg_evidence_state_plain_in(grants: TypeGrants, g: blood.cfg.Cfg, env: bl
                 let frame_args: Vec<ArgKey> = [ArgKey { home: 0, ty } for ty in args]
                 let home = tm_intern(mut m, FrameKey { table: TypeTable.Sig { row }, scope: VariantScope.Any, args: frame_args })
                 for f in state {
-                    if !ty_plain_state(grants, g.types, env, mut m, home, f.ty) { return false }
+                    if ty_plain_state(grants, g.types, env, mut m, home, f.ty) { continue }
+                    let .Instance(rows) = sig_check else { return false }
+                    if !(shared_mutex_state(grants, g.types, env, mut m, home, f.ty, rows) ?? false) { return false }
                 }
             }
         }
@@ -456,7 +500,10 @@ priv fn sg_spliced_state_plain(g: blood.cfg.Cfg, env: blood.Sigs, slot_sigs: Vec
 /// forwarded caps and any recorded evidence are checked. Called before `plan_unit` drops
 /// forwarded providers and on full CFGs in `stage_inst` so rejected state is preserved without
 /// changing wire formats. Fails closed (`true`).
-pub fn cfg_has_elided_nonplain_layer_state(g: blood.cfg.Cfg, env: blood.Sigs) -> bool {
+/// Only the instance query may supply authenticated mutex rows. Keep the original CFG
+/// whenever the earlier, strict check cannot prove the elided state plain.
+pub fn cfg_has_elided_nonplain_layer_state(g: blood.cfg.Cfg, env: blood.Sigs, sync: Option<LayerSyncRows> = .None) -> bool {
+    let check = if sync is .Some(rows) { SlotSigCheck.Instance(rows) } else { SlotSigCheck.Skip }
     let no_sigs: Vec<Option<blood.FactsSig>> = []
     let pre = spliced_calls_precheck(g, env)
     if pre is SplicedPrecheck.Invalid { return true }
@@ -486,9 +533,9 @@ pub fn cfg_has_elided_nonplain_layer_state(g: blood.cfg.Cfg, env: blood.Sigs) ->
     if !has_spliced && forwarded.len() == 0 { return false }
     let grants = type_grants(g.header.hash, g.types, env, g.evidence, g.header.linear_params)
     let memo = type_memo_new()
-    if has_spliced && !spliced_calls_walk_plain(g, env, grants, mut memo, SlotSigCheck.Skip, no_sigs) { return true }
+    if has_spliced && !spliced_calls_walk_plain(g, env, grants, mut memo, check, no_sigs) { return true }
     for ev in forwarded {
-        if !sg_evidence_state_plain(grants, g, env, mut memo, ev, 0, EvidenceRole.Any, SlotSigCheck.Skip, no_sigs) { return true }
+        if !sg_evidence_state_plain(grants, g, env, mut memo, ev, 0, EvidenceRole.Any, check, no_sigs) { return true }
     }
     false
 }

@@ -1,0 +1,139 @@
+/// Check real std bodies and their verdicts together, including the release inserted by provide.
+namespace blood.drive
+
+priv const LAYER_MUTEX_SUITE: str = """
+namespace app
+
+priv shareable service Tally { fn bump() -> u64 }
+
+priv layer Tally.Local: Tally {
+    let box: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn bump() -> u64 {
+        std.sync.Shared.with_mutex<Vec<str>, u64>(box) { mut items: Vec<str> =>
+            items.push("tick")
+            items.len()
+        }
+    }
+}
+
+priv layer Tally.Relay: Tally needs { Tally } {
+    let second: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    ..
+}
+
+priv layer Tally.Borrowed(box: std.sync.Shared<std.sync.Mutex<u64>>): Tally {
+    fn bump() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(box) { mut n: u64 => n += 1; n }
+    }
+}
+
+priv layer Tally.Moved(move box: std.sync.Shared<std.sync.Mutex<u64>>): Tally {
+    fn bump() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(box) { mut n: u64 => n += 1; n }
+    }
+}
+
+priv layer Tally.Try(move box: std.sync.Shared<std.sync.Mutex<u64>>): Tally {
+    fn bump() -> u64 {
+        std.sync.Shared.try_with_mutex<u64, u64>(box) { mut n: u64 => n += 1; n } ?? 0
+    }
+}
+
+priv fn step() -> u64 needs { Tally } { Tally.bump() }
+
+@inline
+priv fn add_step(f: || -> u64) -> u64 needs { Tally } { Tally.bump() + f() }
+
+test "idle" { provide { Tally.Local } { assert true } }
+test "direct" {
+    provide { Tally.Local } {
+        assert Tally.bump() == 1
+        assert Tally.bump() == 2
+    }
+}
+test "forwarded" { provide { Tally.Local, Tally.Relay } { assert step() == 1 } }
+test "spliced" { provide { Tally.Local } { assert add_step() { 2u64 } == 3 } }
+test "borrowed" {
+    let box = std.sync.Shared.new_mutex<u64>(0)
+    provide { Tally.Borrowed(box) } { assert step() == 1 }
+    std.sync.Shared.release_mutex<u64>(move box)
+}
+test "moved" {
+    let box = std.sync.Shared.new_mutex<u64>(0)
+    provide { Tally.Moved(move box) } { assert step() == 1 }
+}
+test "try lock" {
+    let box = std.sync.Shared.new_mutex<u64>(0)
+    provide { Tally.Try(move box) } { assert step() == 1 }
+}
+priv service Store { fn escape() -> std.sync.Shared<std.sync.Mutex<u64>> }
+priv layer Store.Local: Store {
+    let box: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn escape() -> std.sync.Shared<std.sync.Mutex<u64>> {
+        std.sync.Shared.share<std.sync.Mutex<u64>>(box)
+    }
+}
+test "escape" {
+    let alias = provide { Store.Local } { Store.escape() }
+    provide { Tally.Borrowed(alias) } { assert step() == 1 }
+    std.sync.Shared.release_mutex<u64>(move alias)
+}
+test "host" {
+    provide { Tally.Local } { assert add_step() { if std.sync.next_unique_id() != std.sync.next_unique_id() { 1u64 } else { 0u64 } } == 2 }
+}
+test "fork" {
+    provide { Tally.Local, std.tasks.Tasks.Live } {
+        scope {
+            let child = fork { step() }
+            let n = step()
+            let m = match std.tasks.Task.join(move child) { .Ok(value) => value, .Err => 0u64 }
+            assert n + m == 3
+        }
+    }
+}
+"""
+
+test "K2 shared mutex layers cache local state and keep escapes, host calls and contention live" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved = bp_save_env(["BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved) }
+        bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-layer-mutex")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        drive_copy_std(root)?
+        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"app\"] }\n")
+        b2b_put(root, "app/package.blood", "Package { name: \"app\" }\n")
+        b2b_put(root, "app/suite_tests.blood", LAYER_MUTEX_SUITE)
+        let disk = blood.drive_core.system_disk()
+        let req = TestRequest { targets: ["app"] }
+        let cold = ffi_run(mut disk, "$dir/db", root, req)?
+        assert cold.ok && cold.executed == 10 && cold.cached == 0
+        let warm = ffi_run(mut disk, "$dir/db", root, req)?
+        assert warm.ok && warm.executed == 4 && warm.cached == 6
+        let replayed: Vec<str> = ["app.idle", "app.direct", "app.forwarded", "app.spliced", "app.borrowed", "app.moved"]
+        for c in warm.choices {
+            let local = replayed.contains(c.name)
+            assert c.cached == local
+            if local { assert c.tier is .Some(.TargetPure) }
+            else { assert c.tier is .Some(.HostEffectful) }
+        }
+
+        // A body edit invalidates every path to that operation, leaving cleanup-only uses warm.
+        let edited = std.text.replace(LAYER_MUTEX_SUITE, "tick", "tock")
+        b2b_put(root, "app/suite_tests.blood", edited)
+        let changed = ffi_run(mut disk, "$dir/db", root, req)?
+        assert changed.ok && changed.cached == 3 && changed.executed == 7
+        assert kv_cached(changed, "app.idle") && kv_cached(changed, "app.borrowed") && kv_cached(changed, "app.moved")
+
+        // An out-of-profile operation in the real release must revoke even the idle verdict.
+        let path = "std/sync/shared.blood"
+        let shared = std.sys.Fs.read_text("$root/$path")?
+        let drop = "shared_drop_mutex_slow<T>(ptr);"
+        let changed_release = std.text.replace(shared, drop, "let _ = std.perf.steps(); $drop")
+        assert changed_release != shared
+        b2b_put(root, path, changed_release)
+        let unverified = ffi_run(mut disk, "$dir/db", root, TestRequest { targets: ["app"], filter: ["idle"] })?
+        assert unverified.ok && unverified.executed == 1 && unverified.choices[0].tier is .Some(.HostEffectful)
+    }
+}

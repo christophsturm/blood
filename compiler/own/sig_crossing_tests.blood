@@ -1984,6 +1984,45 @@ test "ty_plain_state: requires implicit Copy and rejects owners, affine, params,
     assert !layer_state_params_plain(g_ok, env, 3u64)
 }
 
+test "only verified borrowed Shared Mutex data qualifies for the instance state check" {
+    let gen = blood.SigGeneric { bounds: [] }
+    let num = blood.TyNode.Int { signed: false, bits: 64 }
+    let env = blood.Sigs {
+        lineages: Vec.filled(4, blood.DefSubject.Instance { id: blood.zero_hash() }),
+        slot: [0, 1, 2, 3], defs: Vec.filled(4, blood.zero_hash()), edges: [[], [], [], []],
+        sigs: [
+            sct_one_field_struct(blood.STD_SYNC_SHARED_ORIGIN, [gen.clone()], [num.clone()], 0, .Linear, false),
+            sct_one_field_struct(blood.STD_SYNC_MUTEX_ORIGIN, [gen.clone()], [.Param { index: 0 }], 0, .Linear, false),
+            sct_one_field_struct(blood.STD_FFI_PTR_ORIGIN, [gen], [num.clone()], 0, .Copy, false),
+            sct_one_field_struct(blood.NominalOrigin { a: 71, b: 3 }, [], [num.clone()], 0, .Copy, true),
+        ],
+    }
+    let rows = LayerSyncRows { shared: 0, mutex: 1 }
+    let g = sct_cfg([num, .Str, .Buf { elem: sct_ty(1) }, sct_named(1, [sct_ty(2)]), sct_named(0, [sct_ty(3)])], [], [], 0)
+    g.header.param_count = 1
+    blood.Column.append(mut g.locals, blood.cfg.CfgLocal { ty: sct_ty(4), binder: .View })
+    assert !layer_state_params_plain(g, env, 0)
+    assert layer_state_params_plain(g, env, 0, .Some(rows))
+    assert !layer_state_params_plain(g, env, 0, .Some(LayerSyncRows { shared: 1, mutex: 0 }))
+    let other = g.clone()
+    other.locals = blood.Column.from_rows([blood.cfg.CfgLocal { ty: sct_ty(4), binder: .Move }])
+    assert !layer_state_params_plain(other, env, 0, .Some(rows))
+    other.locals = blood.Column.from_rows([blood.cfg.CfgLocal { ty: sct_ty(3), binder: .View }])
+    assert !layer_state_params_plain(other, env, 0, .Some(rows))
+    // The buffer must not hide a handle, cell, borrow, unknown type or another mutex.
+    let bad: Vec<blood.TyNode> = [
+        sct_named(2, [sct_ty(0)]), sct_named(3, []), .View { elem: sct_ty(0) },
+        .Param { index: 0 }, sct_named(1, [sct_ty(0)]), sct_named(9, []),
+    ]
+    for ty in bad {
+        g.types.nodes[1] = ty.clone()
+        assert !layer_state_params_plain(g, env, 0, .Some(rows))
+    }
+    g.types.nodes[1] = .Str
+    env.shells = [.None, .Some(blood.ShellValue { flags: 0, packet: 1 })]
+    assert !layer_state_params_plain(g, env, 0, .Some(rows))
+}
+
 test "cfg_has_elided_nonplain_layer_state: inspects Callee.Slot splice evidence and fails closed on malformed ops" {
     let u8_ty = blood.TyNode.Int { signed: false, bits: 8 }
     let u64_ty = blood.TyNode.Int { signed: false, bits: 64 }

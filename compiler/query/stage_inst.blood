@@ -1834,18 +1834,51 @@ priv fn inst_impl_op_explicit_params(env: blood.Sigs, own: u64, body_idx: u64) -
     }
 }
 
-/// Whether a `Layer` written op or `Service` default op instance carries only plain trailing
+/// Authenticate both nominal rows in the actual instance environment. An origin alone
+/// cannot vouch for a package. Only consult bindings when plain state did not suffice.
+priv fn inst_layer_sync_rows<R: blood_core.Reads + FrontReads>(mut ctx: R, env: blood.Sigs) -> Option<blood.own.LayerSyncRows> fails { blood_core.ReadFault } {
+    let shared: Option<u32> = .None
+    let mutex: Option<u32> = .None
+    for i in 0..env.sig_count() {
+        let .Struct { origin, .. } = env.sig_view(i).node else { continue }
+        if origin != blood.STD_SYNC_SHARED_ORIGIN && origin != blood.STD_SYNC_MUTEX_ORIGIN { continue }
+        if i >= env.lineages.len() { return .None }
+        let .Definition { hi, lo } = env.lineages[i] else { return .None }
+        let .Some(name) = qt_read_name(mut ctx, blood_core.DefId { hi, lo })? else { return .None }
+        if name.pkg != "std" || name.ns != "std.sync" { return .None }
+        if origin == blood.STD_SYNC_SHARED_ORIGIN {
+            if name.label != "Shared" { return .None }
+            shared = .Some(i.to_u32())
+        } else {
+            if name.label != "Mutex" { return .None }
+            mutex = .Some(i.to_u32())
+        }
+    }
+    if shared is .Some(s) && mutex is .Some(m) && std_pkg_trusted(mut ctx)? {
+        return .Some(blood.own.LayerSyncRows { shared: s, mutex: m })
+    }
+    .None
+}
+
+/// Written and default ops without authenticated mutex rows accept only plain trailing
 /// layer-state parameters (matching `sg_op_deterministic` via `ty_plain_state`). Keeps non-inline
 /// layers with unused `@interior_mut`, non-`Copy`, or raw-pointer state `UNIT_FLAG_PROCESS` even
 /// when the body returns a constant without executing a non-deterministic `BirOp`. Fails closed.
-priv fn inst_impl_op_state_plain(id: blood_core.DefId, env: blood.Sigs, body_idx: u64, cfg: blood.cfg.Cfg) -> bool {
+/// With authenticated rows we also admit opaque shared mutex views, subject to the same
+/// closed-cone checks as explicit mutex calls.
+priv fn inst_impl_op_state_plain(id: blood_core.DefId, env: blood.Sigs, body_idx: u64, cfg: blood.cfg.Cfg, sync: Option<blood.own.LayerSyncRows>) -> bool {
     let subject = blood.DefSubject.Definition { hi: id.hi, lo: id.lo }
     for i: u64 in 0..env.lineages.len() {
         if env.lineages[i] != subject { continue }
         let Option.Some { value: explicit } = inst_impl_op_explicit_params(env, i, body_idx) else { return false }
-        return blood.own.layer_state_params_plain(cfg, env, explicit)
+        return blood.own.layer_state_params_plain(cfg, env, explicit, sync)
     }
     false
+}
+
+priv fn inst_layer_state_ok(id: blood_core.DefId, env: blood.Sigs, op: Option<u32>, cfg: blood.cfg.Cfg, sync: Option<blood.own.LayerSyncRows>) -> bool {
+    if op is .Some(idx) && !inst_impl_op_state_plain(id, env, idx.to_u64(), cfg, sync) { return false }
+    cfg.blocks.rows.len() == 0 || !blood.own.cfg_has_elided_nonplain_layer_state(cfg, env, sync)
 }
 
 pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_core.Product) -> Vec<blood_core.Output> from {} fails { blood_core.ReadFault } {
@@ -1916,14 +1949,15 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
         }
     }
     let blood.link.InstanceScan { refs, nominals, calls: scan_calls } = move scan
-    if !is_lifted && req_op is .Some(body_idx) && row.sig.node is .Layer { .. } | .Service { .. } {
-        if !inst_impl_op_state_plain(id, env, body_idx.to_u64(), cfg) {
-            flags = flags | UNIT_FLAG_PROCESS
-        }
-    }
     if host_reach != 0 { flags = flags | UNIT_FLAG_PROCESS }
-    if (flags & UNIT_FLAG_PROCESS) == 0 && cfg.blocks.rows.len() != 0 && blood.own.cfg_has_elided_nonplain_layer_state(cfg, env) {
-        flags = flags | UNIT_FLAG_PROCESS
+    if (flags & UNIT_FLAG_PROCESS) == 0 {
+        let op: Option<u32> = if !is_lifted && row.sig.node is .Layer | .Service { req_op } else { .None }
+        if !inst_layer_state_ok(id, env, op, cfg, .None) {
+            let sync = inst_layer_sync_rows(mut ctx, env)?
+            if sync is .None || !inst_layer_state_ok(id, env, op, cfg, sync) {
+                flags = flags | UNIT_FLAG_PROCESS
+            }
+        }
     }
     let source_is_std = match source_name {
         .Some(sn) => sn.pkg == "std"
