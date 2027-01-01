@@ -46,6 +46,9 @@ Even when asked to file an issue or reply, give Christoph a draft in chat or a l
 | `ui-ios-keyboard-traits` | `ui-integration` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
 | `external-compiler-dependency` | `integration` | Verified compiler dependency with stable or exact release selection and on-demand checking | compiler + docs | not filed |
 | `pure-text-clear` | `integration` | Preserve string capacity when evaluating `std.text.clear` in the VM and in constants | compiler + std tests | #9142 |
+| `pure-shared-mutex-layers` | `integration` | Cache isolated layer state held in a verified `Shared<Mutex<T>>` and release it on scope exit | compiler | not filed |
+| `pure-provider-identities` | `integration` | Opaque `std.sync.Identity` comparisons for isolated service providers and HTTP handles | compiler + std + pkg/http | not filed |
+| `pure-http-loopback` | `integration` | Cache isolated cancellation checks and HTTP Loopback round trips. Based on `pure-provider-identities`. HTTP caching also needs `pure-shared-mutex-layers` and `pure-text-clear`. | compiler + std + pkg/http | not filed |
 
 The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. A row stays when its owner starts another fix. Only a tested handoff makes a new commit eligible. Keep changing commit IDs and owner assignments in the batch conversation.
 
