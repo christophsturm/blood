@@ -101,7 +101,7 @@ Even when asked to file an issue or reply, give Christoph a draft in chat or a l
 | `ui-ios-field-paste` | `ui-integration` | Normalize pasted lines, retain touch origin and present native edit actions and handles. Based on `ui-ios-field-edits`. | pkg/ui + migration | #3952 |
 | `ui-field-hints` | `ui-integration` | Separate the empty-state hint from the accessible name of ordinary fields | pkg/ui | #533 |
 | `ui-ios-keyboard-traits` | `ui-integration` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
-| `external-compiler-dependency` | `integration` | Use the verified compiler release as a direct `.Blood` dependency | compiler + docs | not filed |
+| `external-compiler-dependency` | `integration` | Verified compiler dependency with stable or exact release selection and on-demand checking | compiler + docs | not filed |
 
 The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. A row stays when its owner starts another fix. Only a tested handoff makes a new commit eligible. Keep changing commit IDs and owner assignments in the batch conversation.
 
