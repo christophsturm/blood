@@ -754,8 +754,8 @@ priv fn next_image_stamp() -> u64 {
 priv struct FadeImage {
     priv node: u32 = ui.NO_NODE
     priv image: ui.ImageId = ui.ImageId { raw: 0 }
-    /// `next_image_stamp()` when this image was last live; preserved across ghost carries so
-    /// `ShellCore.encode` skips slots released or replaced after the snapshot.
+    /// Backend stamp when this image was last live. Ghosts keep it so `ShellCore.encode`
+    /// skips slots released or replaced after the snapshot.
     priv stamp: u64 = 0
 }
 
@@ -1284,16 +1284,24 @@ pub fn Frame.swap_shown<Msg>(mut s: ui.engine.Frame<Msg>) {
 
 /// A slab with room for `cap` live nodes (and `cap` simultaneous exiting ghosts), reserved at open.
 pub fn Frame.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.engine.Frame<Msg> {
+    ui.frame_from_view(cap, ui.View.new<Msg>(cap, vw, vh))
+}
+
+namespace ui
+
+priv fn frame_from_view<Msg>(cap: u64, move v: View<Msg>) -> ui.engine.Frame<Msg> {
     ui.engine.Frame<Msg> {
-        v: ui.View.new<Msg>(cap, vw, vh)
+        v: move v
         laid: ui.engine.Laid.new(cap)
-        sizes: SizeInputs.new(cap)
+        sizes: ui.engine.SizeInputs.new(cap)
         shown: ui.engine.Shown.new(cap)
         prev: ui.engine.Shown.new(cap)
         out: ui.engine.Projected.new(cap)
         ran: Vec.with_capacity<ui.engine.Phase>(if cap == 0u64 { 0u64 } else { 4u64 })
     }
 }
+
+namespace ui.engine
 
 @budget(max_heap_allocs: 0)
 pub fn Shown.scale_at(s: ui.engine.Shown, i: u64) -> f32 {

@@ -142,9 +142,11 @@ With `col_rev` and `row_rev`, change `rev` whenever anything inside changes, inc
 | `v.button(key, label, msg)` | a button that sends `msg` |
 | `v.toggle(key, label, checked, on_toggle)` | an on/off button. `on_toggle` is a plain function; `v.toggle_on` takes a closure. |
 | `v.field(key, label, value, spec, send)` | a single-line text field. `spec` is a `ui.FieldSpec`, and `send` turns the new text into a message. |
+| `ui.FieldSpec.keyboard` | use `ui.KeyboardTraits { kind: .Url, capitalization: .None, return_key: .Go }` for a URL. `ui.kit.field` takes these iOS hints after the callback. They do not mask or validate the text. |
 | `v.text_field(key, label, field, spec, send)` | a text field that keeps a `ui.TextField` with undo and selection. `send` gets a `ui.FieldChange`. |
+| `v.field_with_hint`, `v.text_field_with_hint`, `ui.kit.field_with_hint` | pass a hint such as `"owner/project"` immediately before the callback. The label remains the accessible name. Only an empty editable field displays it. |
 | `v.editor(key, label, doc, owner, spec, send)` | a multi-line editor over a `ui.SharedDocument`. `spec` defaults to `ui.EditorSpec {}`; `Scene.input` (keys, `Enter`/`Shift+Enter`, `.Select` caret moves, clipboard, and injected `Preedit`/`Commit`) and focused `Scene.edit_field` (requiring `basis == .Some(doc.rev())`) deliver a `ui.EditorChange` to `send` for `doc.apply_change`. Focused editable panes paint 2D caret, selection, and wrapped IME preedit marks, publish `ImeCursor` for IME-capable native shells (macOS, Windows, and keyboard-enabled Wayland windows with a seat and a compositor advertising `zwp_text_input_manager_v3`; X11, headless, and builds without Wayland headers return `0`), and scroll vertically to the caret (seeded from `pane.scroll_y` on focus, within retained editor caps), plus 2D `Up`/`Down` (with sticky goal-`x`) and 2D pointer selection (click, `Shift`-click, drag, line-clamped double-click, and logical-line `[lo, hi)` triple-click excluding trailing `\n`/`\r\n`, dispatching `.Select` on selection-changing pointer presses and drag moves). Committed-line paint and hit-testing/navigation share bounded cached monotonic LTR `GlyphStop`s (via `FieldStopHost.offsets` / 128 B-chunked `bidi_offsets_text`), with a shared uniform grapheme-cluster fallback for RTL/bidi, over-cap, and unmeasured lines (active preedit splices keep `text_line`). Per-line bidi/RTL stops, `PageUp`/`PageDown`, and internal wheel scrolling are not yet wired. |
-| `v.image(key, size, image)`, `v.icon(key, name, size, spec)` | an image or an icon |
+| `v.image(key, size, image)`, `v.icon(key, name, size, spec)` | an image or an icon. On iOS, use `ui.ios.upload_image(handle, rgba, w, h)` during the event callback. Pass the ID as the fifth argument to update, then `ui.ios.release_image(handle, id)` when done |
 | `v.canvas(key, size, paint)` | vector strokes and shapes from a paint function |
 | `v.rect(key, box)` | an empty styled box |
 | `v.space()`, `v.spacer(key, w, h)` | empty space |
@@ -227,12 +229,13 @@ To name `motion.*` types or tokens directly (such as `motion.Spring` or `motion.
 
 ## Test without a window
 
-The same `draw` and `on` run in a test with no window. `ui.FakeShell` stands in for the GPU and `ui.OutlineText` for fonts.
+Use one `ui.Headless` session per test to run the same `draw` and `on` without a window. The session assigns group identities locally. `ui.FakeShell` counts what the frame presents and `ui.OutlineText` supplies fixed font metrics.
 
 ```blood
 test "clicking Add counts up" {
     let s = State {}
-    let w = ui.Scene.open<Msg>(64, 320.0, 160.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 320.0, 160.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let add = ui.key("root").child("buttons").child("add")
@@ -241,13 +244,20 @@ test "clicking Add counts up" {
 }
 ```
 
-`w.input_with` also takes pointer and key events, such as `.Down { x, y }` and `.Key { key }`.
+`w.input_with` also takes pointer and key events, such as `.Down { x, y }` and `.Key { key }`. For a standalone builder, use `let v: ui.View<Msg> = h.view(64, 320.0, 160.0)`. Create every view and scene in the test from the same `h`. Each fresh session restarts numbering, so never pass groups between sessions.
+
+For a sequence of inputs, `tape.replay_with(mut w, mut s, mut sh, ui.OutlineText {}, draw, on)` records frame kinds and accessibility updates. Use `tape.replay` for apps that implement `ui.App`. Only `tape.run_with` and `tape.run` sample heap allocations and support `allocs_from`.
+
+Run `blood test --json` twice on the test and look for `"cached": true` on the second run. Layout can be `Pure`. Input handling reads the target OS for key bindings, so it can be `TargetPure` and cache per target. The whole test must qualify. Regular `View.new` and `Scene.open`, native windows, `ui.Rev.new`, and heap counters still reach runtime state.
 
 ## More windows and other platforms
 
 - Several windows, panels and overlays: `ui.app.Runner` in the [`ui.app`](app/) package. Add it with `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. Its `on` takes `mut cmds: ui.Cmds<Msg>` and returns nothing.
 - File dialogs, notifications, the clipboard for files and PNG images, and stored credentials: [`ui.desktop`](desktop/README.md). On Linux it returns `Unsupported`, and Windows has no notifications or stored credentials.
+- For iOS fields pass the callback bytes as the last argument to `ui.ios.route(mut scene, mut app, ev, bytes)` or `ui.ios.route_with(mut scene, mut app, ev, draw, on, bytes)`. Forward every event once, including empty commits. Apply the resulting `FieldChange` as usual. The paired UIKit adapter sends the marked span with a relative UTF-16 selection on preedit and the full UTF-8 value on commit.
+- Return `surface.requests(editor_bytes, dirty)` unchanged, including the field-tap bit while focus is deferred. Holding or double-tapping an editable iOS field opens the system menu. Pans still scroll. Pasted line breaks become spaces before the single-line UTF-8 limit is checked.
 - Browser: [`ui.web`](web/README.md). Android: [`ui.android`](android/README.md). iOS: `ui.ios.Surface`.
+- For an explicit iOS paste or copy action during `blood_ios_event`, call `ui.engine.host_clipboard_read(handle)` or `ui.engine.host_clipboard_write(handle, text)`. Reads can trigger a system prompt and return `.None` if unavailable. Writing an empty string clears the pasteboard.
 - A terminal pane inside a `ui` window: [`ui.terminal`](terminal/README.md).
 - Terminal apps use the separate [`tui`](../tui/README.md) package.
 

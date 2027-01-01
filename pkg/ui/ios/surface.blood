@@ -1,6 +1,20 @@
-/// A UIKit scene drives one window on the main thread. The three WindowHost calls
-/// borrow its native surface only during frame(); nothing native escapes into draw.
+/// A UIKit scene drives one window on the main thread. WindowHost calls borrow
+/// its native surface only during the event callback.
 namespace ui.ios
+
+/// Uploads straight-alpha sRGB RGBA8 for View.image during blood_ios_event.
+/// Save the resulting ID for this surface only. Pass it as the fifth argument to update
+/// its pixels. Returns ImageId.none() on failure, leaving any old image intact.
+pub fn upload_image(handle: u64, rgba: [u8], w: u64, h: u64, replace: ui.ImageId = ui.ImageId.none()) -> ui.ImageId needs { ui.WindowHost } {
+    if handle == 0 || replace.is_external() { return ui.ImageId.none() }
+    ui.ImageId { raw: ui.WindowHost.image(handle, replace.raw.to_u64(), rgba, w, h).to_u32() }
+}
+
+/// Frees an uploaded image in the owning surface's event callback.
+pub fn release_image(handle: u64, id: ui.ImageId) needs { ui.WindowHost } {
+    if handle == 0 || id.is_none() || id.is_external() { return }
+    let _ = ui.WindowHost.release_image(handle, id.raw.to_u64())
+}
 
 /// Request bit asking the host to keep `CADisplayLink` unpaused for the next frame.
 pub const REQ_WANTS_FRAME: u32 = 1u32
@@ -11,6 +25,8 @@ pub const REQ_SNAPSHOT: u32 = 4u32
 /// Request bit reporting an active `View.on_drag` gesture on `Surface.window`
 /// (bit 3 / `8u32` is reserved for host key-handled replies).
 pub const REQ_DRAGGING: u32 = 16u32
+/// A plain editable field still owns an undecided touch at its original point.
+pub const REQ_FIELD_TAP: u32 = 32u32
 
 /// Host wire event reporting that UIKit moved the active `UITextField`'s UTF-16
 /// selection (`a` = start UTF-16 offset, `b` = end UTF-16 offset).
@@ -99,13 +115,13 @@ priv fn hold_touch_focus<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
     let time_ns = if ev.t_ns != 0 { ev.t_ns } else { w.now_ns }
     if ui.ios_is_fling_cancel_down(w, x, y, time_ns) { return false }
     let picked = w.pick(.Control, x, y)
-    let hold_field: Option<ui.authority.Pick> = match picked {
+    let hold_field: Option<(ui.authority.Pick, ui.engine.HostEvent)> = match picked {
         .Some(p) => {
             if ev.mods != 0u32 { return false }
             let id = ui.Id { bits: p.target.owner.key }
             if ui.engine.current_field(w, id) is .None { return false }
             if w.drag_rect_for(id.bits) is .Some(_) || w.input_rect_for(id.bits) is .Some(_) { return false }
-            .Some(p)
+            .Some((p, ui.engine.HostEvent { t_ns: time_ns, ..ev }))
         }
         .None => {
             if w.eph.focus.is_none() && w.eph.input_focused is .None { return false }
@@ -135,18 +151,23 @@ priv fn clear_held_touch<Msg>(mut w: ui.Scene<Msg>) {
     }
 }
 
-@derive(Copy, Eq)
+@derive(Copy)
 priv enum HeldFieldTapUp {
     Pass
     Cancel
-    Focus
+    Focus(ui.engine.HostEvent)
+}
+
+priv fn held_target<Msg>(w: ui.Scene<Msg>, down: ui.authority.Pick, press: ui.engine.HostEvent) -> bool {
+    w.pick(.Control, press.a.to_f32() / 16.0, press.b.to_f32() / 16.0) is .Some(at)
+        && at.target == down.target
 }
 
 priv fn take_held_field_tap_up<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> HeldFieldTapUp {
     if ev.kind != ui.engine.EV_UP || !(ui.engine.button_from_mods(ev.mods) is .Left) {
         return .Pass
     }
-    let .Some(down) = w.eph.held_field_tap else { return .Pass }
+    let .Some((down, press)) = w.eph.held_field_tap else { return .Pass }
     if w.has_pointer_capture() || !w.eph.press.is_none() {
         w.eph.held_field_tap = .None
         return .Pass
@@ -157,9 +178,9 @@ priv fn take_held_field_tap_up<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEven
     let focus_tap = ui.engine.current_field(w, id) is .Some(_)
         && w.pick(.Control, x, y) is .Some(up)
         && down.target == up.target
-    if focus_tap {
+    if focus_tap && held_target(w, down, press) {
         clear_held_touch(mut w)
-        .Focus
+        .Focus(press)
     } else {
         w.eph.held_field_tap = .None
         .Cancel
@@ -177,11 +198,19 @@ priv fn should_blur_on_tap_up<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) ->
         && (!w.eph.focus.is_none() || w.eph.input_focused is .Some(_))
 }
 
-pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+/// Pass the event's UTF-8 payload as text, including an empty final value on deletion.
+pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, text: [u8] = b"") {
     // Native editors own touch selection; keep Shift-click, suppress drag and multi-tap chaining.
     ui.ios_reset_field_select(mut w.eph)
     defer ui.ios_reset_field_select(mut w.eph)
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        if editor_change(mut w, ev, text) is .Some(change) {
+            let id = w.eph.focus
+            let _ = w.edit_field(mut app, id, change)
+        }
+        return
+    }
     if ev.kind == EV_SELECT { select_utf16(mut w, ev.a, ev.b); return }
     // EV_BLUR decodes to Input.Cancel below; clear_held_touch preserves grip while captured/pressed.
     if ev.kind == ui.engine.EV_BLUR {
@@ -202,8 +231,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
         clear_held_touch(mut w)
     }
     let tap_up = take_held_field_tap_up(mut w, ev)
-    if tap_up is .Focus {
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, ..ev }
+    if tap_up is .Focus(down) {
         let _ = ui.engine.dispatch_host_event(down, mut w, mut app)
         if !w.quit {
             let _ = ui.engine.dispatch_host_event(ev, mut w, mut app)
@@ -218,6 +246,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     }
 }
 
+/// Callback form of route. Forward the same UTF-8 payload from blood_ios_event.
 @inline
 pub fn route_with<A, Msg: std.Clone + std.Storable>(
     mut w: ui.Scene<Msg>,
@@ -225,10 +254,18 @@ pub fn route_with<A, Msg: std.Clone + std.Storable>(
     ev: ui.engine.HostEvent,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
+    text: [u8] = b"",
 ) {
     ui.ios_reset_field_select(mut w.eph)
     defer ui.ios_reset_field_select(mut w.eph)
     if !ui.engine.route_event_tick_with(ev, mut w, mut app, draw, on) { return }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        if editor_change(mut w, ev, text) is .Some(change) {
+            let id = w.eph.focus
+            let _ = w.edit_field_with(mut app, id, change, draw, on)
+        }
+        return
+    }
     if ev.kind == EV_SELECT { select_utf16(mut w, ev.a, ev.b); return }
     // EV_BLUR decodes to Input.Cancel below; clear_held_touch preserves grip while captured/pressed.
     if ev.kind == ui.engine.EV_BLUR {
@@ -249,8 +286,7 @@ pub fn route_with<A, Msg: std.Clone + std.Storable>(
         clear_held_touch(mut w)
     }
     let tap_up = take_held_field_tap_up(mut w, ev)
-    if tap_up is .Focus {
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, ..ev }
+    if tap_up is .Focus(down) {
         let _ = ui.engine.dispatch_host_event_with(down, mut w, mut app, draw, on)
         if !w.quit {
             let _ = ui.engine.dispatch_host_event_with(ev, mut w, mut app, draw, on)
@@ -305,9 +341,72 @@ priv fn select_utf16<Msg>(mut w: ui.Scene<Msg>, anchor_u16: i32, caret_u16: i32)
     }
 }
 
+// The editor-only node carries a cookie for the focused owner's incarnation
+// and text revision. UIKit returns it in mods for each edit of that snapshot.
+priv fn editor_stamp<Msg>(w: ui.Scene<Msg>, f: ui.engine.FieldBinding) -> u32 {
+    f.id.index(ui.engine.field_owner(w, f.id).gen).index(f.text_rev).bits.to_u32() | 1u32
+}
+
+// Prefer the selected range when text repeats. Corrections can extend beyond
+// it, so expand the range to include all changed bytes and whole old clusters.
+priv fn replacement(old: [u8], next: [u8], sel: ui.doc.Selection) -> ui.doc.Selection {
+    let lo = 0u64
+    let limit = std.num.min<u64>(old.len, next.len)
+    while lo < limit && lo < sel.start() && old[lo] == next[lo] { lo += 1 }
+    lo = ui.edit_snap(old, 0, old.len, lo)
+    let tail = 0u64
+    while tail < limit - lo && old.len - tail > sel.end()
+        && old[old.len - tail - 1] == next[next.len - tail - 1] { tail += 1 }
+    let end = old.len - tail
+    let snap = ui.edit_snap(old, 0, old.len, end)
+    if snap < end { end = ui.next_utf8_cluster(old, snap, old.len) }
+    ui.doc.Selection { anchor: lo, caret: end }
+}
+
+priv fn editor_change<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8]) -> Option<ui.FieldChange> {
+    let .Some((f, at, len)) = editor(w) else { return .None }
+    let .Some(route) = w.field_route(f.id) else { return .None }
+    if route.text_rev != f.text_rev || ev.mods != editor_stamp(w, f) { return .None }
+    if ev.kind == ui.engine.EV_PREEDIT {
+        let start = byte_at(text, 0, text.len, ev.a).to_u32()
+        let end = byte_at(text, 0, text.len, ev.b).to_u32()
+        let marked = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return .None }
+        if ui.engine.field_preedit(mut w, marked, start, end) { w.pending = w.pending.join(.Paint) }
+        return .None
+    }
+    // A nonempty payload accidentally omitted by the caller must never delete text.
+    if ev.a < 0 || ev.a.to_u64() != text.len { return .None }
+    let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    let old = bytes[at.to_u64()..at.to_u64() + len.to_u64()]
+    if w.eph.clear_preedit() { w.pending = w.pending.join(.Paint) }
+    if std.bytes.eq(old, text) { return .None }
+    let sel = replacement(old, text, ui.engine.input_selection(w, f.id, f))
+    let insert = std.text.from_utf8_slice(text[sel.start()..text.len - (old.len - sel.end())]) catch { std.Malformed { .. } => return .None }
+    .Some(ui.FieldChange {
+        operation: if insert.len == 0 { .Backspace } else { .Commit }
+        selection: sel, text: move insert, time_ns: ev.t_ns, basis: .Some(f.text_rev)
+    })
+}
+
+// Only the private stamped editor node uses reserved. UIKit decodes
+// kind (3 bits), capitalization (2), correction (2), and Return (3).
+priv fn keyboard_bits(k: ui.KeyboardTraits) -> u16 {
+    let kind: u16 = match k.kind {
+        .Text => 0, .Url => 1, .Email => 2, .Search => 3,
+        .Ascii => 4, .Phone => 5, .Number => 6, .Decimal => 7,
+    }
+    let caps: u16 = match k.capitalization { .Sentences => 0, .None => 1, .Words => 2, .All => 3 }
+    let correct: u16 = match k.correction { .Off => 0, .On => 1, .System => 2 }
+    let key: u16 = match k.return_key {
+        .Done => 0, .Go => 1, .Search => 2, .Send => 3, .Next => 4, .Newline => 5,
+    }
+    kind | (caps << 3) | (correct << 5) | (key << 7)
+}
+
 /// Sends the focused single-line field's current UTF-8 text and UTF-16 selection
-/// to UIKit as a lone zero-area `TextField` node after `visible()`, even when the
-/// field has an empty label or is scrolled out of view.
+/// to UIKit as a stamped editor node after visible(), independently of VoiceOver.
+/// Its clipped text rect anchors the selection handles and edit menu. The unused
+/// label offset carries font size in the same 1/64 pt units as TextRun.
 priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } {
     let .Some((f, at, len)) = editor(w) else { return }
     let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
@@ -316,11 +415,20 @@ priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } 
     let hi_byte = std.num.max<u64>(sel.anchor, sel.caret)
     let u16_lo = ui.edit_utf16(bytes, at.to_u64(), len.to_u64(), lo_byte)
     let u16_hi = if lo_byte == hi_byte { u16_lo } else { ui.edit_utf16(bytes, at.to_u64(), len.to_u64(), hi_byte) }
+    let shown = w.slab.shown
+    let i = f.node.to_u64()
+    let rect = ui.Rect.zero()
+    let size = 0u32
+    if i < shown.live_row_len() && shown.id[i] == f.id && shown.alpha[i] > 0.0 && i < w.slab.v.decl.font.len() {
+        let inner = ui.engine.button_text_rect_in(shown.presented[i], shown.style[i].pad, false)
+        rect = ui.engine.clip_to(shown.clip[i], inner)
+        size = (w.slab.v.decl.font[i].effective_pt() * 64.0).to_u32()
+    }
     let node: [ui.engine.A11yNode; 1] = [ui.engine.A11yNode {
-        id: f.id.bits, parent: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0
-        label_at: 0, label_len: 0, value_at: at, value_len: len
+        id: f.id.bits, parent: 0, x: rect.x, y: rect.y, w: rect.w, h: rect.h
+        label_at: size, label_len: 0, value_at: at, value_len: len
         pos_in_set: u16_lo, set_size: u16_hi
-        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: 0, pad: 0
+        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: keyboard_bits(f.keyboard), pad: editor_stamp(w, f)
     }]
     let removed: [u64; 0] = []
     let _ = ui.WindowHost.a11y_update(handle, node, removed, bytes, f.id.bits, 0)
@@ -546,5 +654,11 @@ pub fn Surface.requests<Msg>(s: Surface<Msg>, editor_bytes: u32, dirty: bool) ->
     if editor_bytes > 0u32 { flags = flags | REQ_WANTS_KEYBOARD | (editor_bytes << 8) }
     if dirty { flags = flags | REQ_SNAPSHOT }
     if s.window.is_dragging() { flags = flags | REQ_DRAGGING }
+    if s.window.eph.held_field_tap is .Some((down, press))
+        && held_target(s.window, down, press)
+        && ui.engine.current_field(s.window, ui.Id { bits: down.target.owner.key }) is .Some(f)
+        && f.kind is .SingleLine && !f.read_only {
+        flags = flags | REQ_FIELD_TAP
+    }
     flags
 }

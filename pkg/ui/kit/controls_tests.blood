@@ -615,3 +615,34 @@ test "ui.kit container wrappers preserve event-probe pruning" {
     std.test.assert_eq("dialog inner hits", dh, 1u64)
     assert dp < 20u64
 }
+
+priv fn hint_draw(s: Form, mut v: ui.View<Msg>) {
+    v.col("form", ui.Box {}, |mut v| {
+        ui.kit.field_with_hint(mut v, "name", "Repository", s.name, s.theme, "owner/project", change)
+        v.field_with_hint("plain", "Branch", "", ui.FieldSpec {}, "", |move _x| { .Choose { item: 0 } })
+    })
+}
+
+test "field hints never replace the accessible name or become editable text" {
+    let w = ui.Scene.open<Msg>(64, 250.0, 100.0)
+    let sh = ui.Window.headless(.Dark)
+    let app = Form { name: ui.TextField {} }
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, hint_draw)
+    let id = ui.key("form").child("name")
+    let .Some(field) = w.a11y.node(id) else { assert false; return }
+    let start = field.label_at.to_u64()
+    assert std.bytes.eq(w.a11y.curr.name_bytes()[start..start + field.label_len.to_u64()], b"Repository")
+    assert field.value_len == 0
+    let .Some(i) = w.slab.shown.find(id) else { assert false; return }
+    let at = w.slab.v.decl.text_at[i].to_u64()
+    assert std.bytes.eq(w.slab.v.decl.bytes.view_of()[at..at + w.slab.v.decl.text_len[i].to_u64()], b"owner/project")
+    let .Some(j) = w.slab.shown.find(ui.key("form").child("plain")) else { assert false; return }
+    assert w.slab.v.decl.text_len[j] == 0
+    w.input_with(mut app, .Focus { id }, hint_draw, form_on)
+    w.input_with(mut app, .Commit { text: "a", composed: false }, hint_draw, form_on)
+    let _ = w.step_with(app, mut sh, text, hint_draw)
+    assert app.name.value == "a" && w.slab.v.decl.text_len[i] == 1
+    let .Some(named) = w.a11y.node(id) else { assert false; return }
+    assert named.label_len == 10 && named.value_len == 1
+}

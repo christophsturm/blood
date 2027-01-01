@@ -21,7 +21,7 @@ enum { Select = 256 };
 // Internal EV_RESIZE mods bit matching ui.ios.RESIZE_KEEP_TOUCH in surface.blood.
 enum { ResizeKeepTouch = 1u << 24 };
 // Bit 3 (8) is reserved for host key-handled replies.
-enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 16 };
+enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Dragging = 16, FieldTap = 32 };
 enum { kLifeSuspend = 1u, kLifeResume = 2u, kLifeLastSuspend = 4u };
 
 // Matches UIScrollViewDecelerationRateNormal (0.998 per ms).
@@ -39,13 +39,19 @@ static const double kScrollMaxVelocity = 8000.0;
 @interface BloodSurface : UIView <UITextFieldDelegate>
 @property(nonatomic) uint64_t handle;
 @property(nonatomic) uint64_t field, mirrored;
+@property(nonatomic) uint32_t fieldStamp, mirroredStamp;
 @property(nonatomic, copy) NSString *fieldText;
 @property(nonatomic) NSRange fieldSelection;
 @property(nonatomic) UiMetal *renderer;
 @property(nonatomic) NSURL *snapshotURL;
 @property(nonatomic) CADisplayLink *link;
 @property(nonatomic) UITextField *input;
+@property(nonatomic) CGRect editorFrame;
+@property(nonatomic) CGFloat editorFont;
+@property(nonatomic) UIEditMenuInteraction *editMenu;
+@property(nonatomic) BOOL fieldTap;
 @property(nonatomic) NSUInteger editorBytes;
+@property(nonatomic) uint16_t keyboardTraits, appliedKeyboardTraits;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
 @property(nonatomic, weak) BloodElement *inputElement;
 @property(nonatomic, weak) UITouch *finger;
@@ -84,6 +90,22 @@ static const double kScrollMaxVelocity = 8000.0;
 - (void)layoutSubviews {
     [super layoutSubviews];
     [self.owner keyboardProbeDidLayout];
+}
+@end
+
+// The scene owns normal touches, including pans beginning in a focused
+// field. Leave only the native selection handles to UIKit's text gestures.
+@interface BloodInput : UITextField
+@end
+@implementation BloodInput
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    (void)event;
+    UITextRange *r = self.selectedTextRange;
+    if (!self.isFirstResponder || !r || r.isEmpty) return NO;
+    CGRect start = [self caretRectForPosition:r.start];
+    CGRect end = [self caretRectForPosition:r.end];
+    return CGRectContainsPoint(CGRectInset(start, -12, -12), p) ||
+           CGRectContainsPoint(CGRectInset(end, -12, -12), p);
 }
 @end
 
@@ -490,6 +512,31 @@ uint64_t blood_ui_font_metrics(uint64_t h, float size_pt, uint64_t face, float *
     return 4;
 }
 
+// Explicit clipboard actions only. A probe and its copy can see different
+// contents, so report the current length and never copy a partial string.
+uint64_t blood_ui_clipboard_read(uint64_t h, uint8_t *out, uint64_t cap) {
+    if (!surface(h)) return 0;
+    NSString *text = UIPasteboard.generalPasteboard.string;
+    NSUInteger n = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!out || !n || n > cap) return n;
+    return [text getBytes:out maxLength:n usedLength:NULL encoding:NSUTF8StringEncoding
+                  options:0 range:NSMakeRange(0, text.length) remainingRange:NULL] ? n : 0;
+}
+
+uint64_t blood_ui_clipboard_write(uint64_t h, const uint8_t *text, uint64_t len) {
+    if (!surface(h) || (len && !text)) return 0;
+    UIPasteboard *board = UIPasteboard.generalPasteboard;
+    if (!board) return 0;
+    if (!len) {
+        board.items = @[];
+    } else {
+        NSString *value = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (!value) return 0;
+        board.string = value;
+    }
+    return 1;
+}
+
 // Return 0 so pkg/ui/field/offsets.blood falls back to bidi_offsets over blood_ui_measure_text.
 uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, uint64_t text_len,
                                 float size_pt, uint64_t face, const uint64_t *bytes_ptr,
@@ -513,7 +560,7 @@ uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint
 
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
     BloodSurface *s = surface(host);
-    if (!s || !s.renderer || image == 0 || image > UINT32_MAX) return 0;
+    if (!s || !s.renderer || image == 0 || image > UI_MAX_IMAGES) return 0;
     @autoreleasepool {
         ui_metal_release_image(s.renderer, (uint32_t)image);
     }
@@ -564,14 +611,19 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BloodSurface *s = surface(h);
     // ui.ios.Surface.frame submits the full clipped visible() snapshot, so removed IDs are already absent from nodes.
     if (!s || count > UINT32_MAX || (count && !nodes) || (removedCount && !removed) || (n && !p)) return 0;
-    // Focused single-line editor sync: a lone zero-area TextField pushed after visible(), never exposed to VoiceOver.
-    BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && nodes[0].w == 0.0f && nodes[0].h == 0.0f;
+    // Only the private editor packet has a nonzero stamp. The separate
+    // VoiceOver snapshot always uses the ordinary, zero-padded ABI.
+    BOOL editor = count == 1 && nodes[0].role == UI_A11Y_ROLE_TEXT_FIELD && nodes[0].pad != 0;
     if (editor) {
         s.field = nodes[0].id;
+        s.fieldStamp = nodes[0].pad;
+        s.editorFrame = CGRectMake(nodes[0].x, nodes[0].y, nodes[0].w, nodes[0].h);
+        s.editorFont = nodes[0].label_at / 64.0;
         s.fieldText = nodes[0].value_len ? (span(p, n, nodes[0].value_at, nodes[0].value_len) ?: @"") : @"";
         uint32_t lo = nodes[0].pos_in_set;
         uint32_t hi = nodes[0].set_size >= lo ? nodes[0].set_size : lo;
         s.fieldSelection = NSMakeRange(lo, hi - lo);
+        s.keyboardTraits = nodes[0].reserved;
         return 1;
     }
     s.field = 0;
@@ -653,6 +705,29 @@ static BOOL validSurfaceGeometry(CGSize size, CGFloat scale) {
            isfinite((float)scale) && (float)scale > 0.0f;
 }
 
+// Mirrors ui.ios.keyboard_bits. Keep the same responder (including its
+// selection and marked text) when the focused field changes keyboard.
+static void applyKeyboardTraits(UITextField *input, uint16_t bits) {
+    static const UIKeyboardType kinds[] = {
+        UIKeyboardTypeDefault, UIKeyboardTypeURL, UIKeyboardTypeEmailAddress, UIKeyboardTypeWebSearch,
+        UIKeyboardTypeASCIICapable, UIKeyboardTypePhonePad, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad
+    };
+    static const UITextAutocapitalizationType caps[] = {
+        UITextAutocapitalizationTypeSentences, UITextAutocapitalizationTypeNone,
+        UITextAutocapitalizationTypeWords, UITextAutocapitalizationTypeAllCharacters
+    };
+    static const UIReturnKeyType keys[] = {
+        UIReturnKeyDone, UIReturnKeyGo, UIReturnKeySearch, UIReturnKeySend, UIReturnKeyNext, UIReturnKeyDefault
+    };
+    input.keyboardType = kinds[bits & 7u];
+    input.autocapitalizationType = caps[(bits >> 3) & 3u];
+    unsigned correction = (bits >> 5) & 3u;
+    input.autocorrectionType = correction == 2 ? UITextAutocorrectionTypeDefault :
+                               correction == 1 ? UITextAutocorrectionTypeYes : UITextAutocorrectionTypeNo;
+    unsigned key = (bits >> 7) & 7u;
+    input.returnKeyType = key < sizeof(keys) / sizeof(keys[0]) ? keys[key] : UIReturnKeyDone;
+}
+
 // --- Environment (BLOOD_IOS_EV_ENV) and ViewportInsets (BLOOD_IOS_EV_INSETS) ---
 static const double kBodyBasePt = 17.0;
 static const int32_t kTextScaleMinMilli = 500;
@@ -722,13 +797,19 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     _callbacks = defaultCallbacks();
-    // Only the system input session lives here. Blood paints the entire field.
-    _input = [[UITextField alloc] initWithFrame:CGRectZero];
-    _input.autocorrectionType = UITextAutocorrectionTypeNo;
+    // Blood paints the glyphs. UIKit supplies its keyboard, handles and edit actions.
+    _input = [[BloodInput alloc] initWithFrame:CGRectZero];
+    _input.textColor = UIColor.clearColor;
+    applyKeyboardTraits(_input, 0);
     _input.isAccessibilityElement = NO;
-    _input.autocapitalizationType = UITextAutocapitalizationTypeSentences;
-    _input.returnKeyType = UIReturnKeyDone;
     _input.delegate = self;
+    _editMenu = [[UIEditMenuInteraction alloc] initWithDelegate:nil];
+    [_input addInteraction:_editMenu];
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(holdField:)];
+    hold.cancelsTouchesInView = NO;
+    hold.allowableMovement = 7;
+    [self addGestureRecognizer:hold];
     [self addSubview:_input];
     [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -1359,8 +1440,18 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
 // Mirrors Blood's focused field text and selection into the hidden UITextField.
 - (void)mirror:(BOOL)edited {
     if (!_fieldText) return;
+    if (!CGRectEqualToRect(_input.frame, _editorFrame)) _input.frame = _editorFrame;
+    if (_editorFont > 0 && _editorFont != _input.font.pointSize) {
+        _input.font = [UIFont systemFontOfSize:_editorFont];
+    }
+    if (_mirrored != _field || CGRectIsEmpty(_editorFrame)) [_editMenu dismissMenu];
+    if (_keyboardTraits != _appliedKeyboardTraits) {
+        _appliedKeyboardTraits = _keyboardTraits;
+        applyKeyboardTraits(_input, _keyboardTraits);
+        if (_input.isFirstResponder) [_input reloadInputViews];
+    }
     BOOL switched = _mirrored != _field;
-    if (!switched && _input.markedTextRange) return;
+    if (!switched && _mirroredStamp == _fieldStamp && _input.markedTextRange) return;
     NSString *current = _input.text ?: @"";
     NSRange at = _fieldSelection;
     if (edited && !switched) {
@@ -1374,6 +1465,7 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
     BOOL replaced = switched || ![current isEqualToString:_fieldText];
     if (replaced) _input.text = _fieldText;
     _mirrored = _field;
+    _mirroredStamp = _fieldStamp;
     NSUInteger n = _fieldText.length;
     NSUInteger start = MIN(at.location, n);
     NSUInteger end = MIN(NSMaxRange(at), n);
@@ -1426,6 +1518,8 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
         if (_input.isFirstResponder) [_input resignFirstResponder];
         _input.text = @"";
         _mirrored = 0;
+        _input.frame = CGRectZero;
+        [_editMenu dismissMenu];
         _mirroring = NO;
     }
     [self syncActiveTextInputResponder];
@@ -1478,6 +1572,7 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
     }
     _wantsFrame = (requests & WantsFrame) != 0;
     [self updateLinkPaused];
+    _fieldTap = _finger && (requests & FieldTap) != 0;
     if (kind == Down && _finger) _controlDrag = (requests & Dragging) != 0;
     else if (!_finger) _controlDrag = NO;
     if ((requests & Snapshot) && _callbacks.snapshot && _snapshotURL) {
@@ -1572,6 +1667,28 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
     _lastSampleTime = t;
     _lastMoveTime = t;
 }
+- (void)showFieldMenuAt:(CGPoint)point selectWord:(BOOL)selectWord {
+    if (!_wantsKeyboard || !_input.isFirstResponder || !_field || _mirrored != _field ||
+        _input.markedTextRange || CGRectIsEmpty(_input.frame)) return;
+    if (selectWord && _input.hasText && ![self selection].length) [_input select:nil];
+    CGPoint local = [_input convertPoint:point fromView:self];
+    local.x = MAX(0, MIN(local.x, _input.bounds.size.width));
+    local.y = CGRectGetMidY(_input.bounds);
+    [_editMenu presentEditMenuWithConfiguration:
+        [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:local]];
+}
+
+- (void)holdField:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan || !_finger || !_fieldTap ||
+        _dragging || _controlDrag || _suspended) return;
+    // Commit the deferred tap while still held. Its physical lift must not
+    // deliver a second Up or undo the word selection.
+    _finger = nil;
+    if ([self send:Up mods:0 a:fixed(_origin.x) b:fixed(_origin.y) text:nil]) {
+        [self showFieldMenuAt:_origin selectWord:NO];
+    }
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     if (_suspended) return;
@@ -1655,13 +1772,17 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
     CGPoint vel = _velocity;
     NSTimeInterval lastMove = _lastMoveTime;
     NSTimeInterval endTime = touch.timestamp;
+    BOOL doubleTap = _fieldTap && touch.tapCount == 2;
     _finger = nil;
     _controlDrag = NO;
     _dragging = NO;
     _hasVelocity = NO;
     _velocity = CGPointZero;
     if (!wasDragging) {
-        [self point:Up at:[touch locationInView:self]];
+        CGPoint p = [touch locationInView:self];
+        if ([self send:Up mods:0 a:fixed(p.x) b:fixed(p.y) text:nil] && doubleTap) {
+            [self showFieldMenuAt:p selectWord:YES];
+        }
         return;
     }
     BOOL fresh = hasVel && isfinite(endTime) && isfinite(lastMove) &&
@@ -1719,19 +1840,52 @@ static void encodeInsetsLE(BloodInsetsSnapshot ins, uint8_t out[BLOOD_IOS_VIEWPO
 }
 - (void)edited:(NSNotification *)notification {
     (void)notification;
-    if (_mirroring || !_wantsKeyboard) return;
-    NSData *text = [(_input.text ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
-    [self send:_input.markedTextRange ? UI_EV_PREEDIT : UI_EV_COMMIT mods:0 a:0 b:0 text:text];
+    if (_mirroring || _inFlight || !_wantsKeyboard || !_field || _mirrored != _field ||
+        _mirroredStamp != _fieldStamp) return;
+    NSString *value = _input.text ?: @"";
+    UITextRange *mark = _input.markedTextRange;
+    if (mark) {
+        NSInteger start = [_input offsetFromPosition:_input.beginningOfDocument toPosition:mark.start];
+        NSInteger end = [_input offsetFromPosition:_input.beginningOfDocument toPosition:mark.end];
+        if (start < 0 || end < start || (NSUInteger)end > value.length) return;
+        NSString *marked = [value substringWithRange:NSMakeRange(start, end - start)];
+        NSRange sel = [self selection];
+        NSInteger lo = MAX(0, (NSInteger)sel.location - start);
+        NSInteger hi = MAX(0, (NSInteger)NSMaxRange(sel) - start);
+        [self send:UI_EV_PREEDIT mods:_mirroredStamp a:(int32_t)lo b:(int32_t)hi
+              text:[marked dataUsingEncoding:NSUTF8StringEncoding]];
+        return;
+    }
+    NSData *text = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!text || text.length > INT32_MAX) return;
+    [self send:UI_EV_COMMIT mods:_mirroredStamp a:(int32_t)text.length b:0 text:text];
     [self textFieldDidChangeSelection:_input];
 }
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)replacement {
     NSString *current = field.text ?: @"";
-    if (NSMaxRange(range) > current.length) return NO;
-    NSString *value = [current stringByReplacingCharactersInRange:range withString:replacement];
+    if (range.location > current.length || range.length > current.length - range.location) return NO;
+    // Match ui.field_single_line before checking the UTF-8 budget. Return
+    // remains a key action in textFieldShouldReturn, separate from a paste.
+    NSString *clean = [replacement stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    clean = [[clean componentsSeparatedByCharactersInSet:
+              [NSCharacterSet characterSetWithCharactersInString:@"\r\n\t\u0085\u2028\u2029"]]
+             componentsJoinedByString:@" "];
+    NSString *value = [current stringByReplacingCharactersInRange:range withString:clean];
     NSUInteger oldBytes = [current lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     NSUInteger newBytes = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    return (newBytes <= _editorBytes || newBytes < oldBytes) &&
-           [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+    if (newBytes > _editorBytes && newBytes >= oldBytes) return NO;
+    if ([clean isEqualToString:replacement]) return YES;
+    if (_mirroring || _inFlight || field != _input || !_wantsKeyboard || !_field) return NO;
+    // UITextField's delegate cannot substitute a string. Apply it once, restore
+    // the post-insertion caret and suppress UIKit's original replacement.
+    _mirroring = YES;
+    field.text = value;
+    UITextPosition *end = [field positionFromPosition:field.beginningOfDocument
+                                              offset:(NSInteger)(range.location + clean.length)];
+    if (end) field.selectedTextRange = [field textRangeFromPosition:end toPosition:end];
+    _mirroring = NO;
+    [self edited:nil];
+    return NO;
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)field {
     if (!field.markedTextRange) [self send:Key mods:0 a:UI_KEY_ENTER b:0 text:nil];

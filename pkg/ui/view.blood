@@ -20,6 +20,30 @@ enum ProbePrune {
 
 namespace ui
 
+/// One deterministic test run. Create all views and scenes that can exchange groups
+/// from the same session. Separate sessions restart numbering and must stay isolated.
+pub struct Headless {
+    priv issued: u64
+}
+
+pub fn Headless.new() -> Headless { Headless { issued: 0 } }
+
+@derive(Copy, Eq)
+priv enum GroupRoot { Live(u64), Headless(u64) }
+
+priv fn next_root(mut h: Headless) -> GroupRoot {
+    h.issued += 1
+    .Headless(h.issued)
+}
+
+/// A root owns one standalone view or a scene's live, draft and scratch views.
+@derive(Copy, Eq)
+priv struct GroupGen {
+    priv root: GroupRoot
+    priv slot: u64 = 0
+    priv draw: u64 = 1
+}
+
 /// Phase 1's writer. Only this draw's declaration and message slots are published.
 pub struct View<Msg> {
     window: u64 = 1
@@ -81,20 +105,21 @@ pub struct View<Msg> {
     priv memo_poisoned: bool = false
     /// Set on scoped child views whose `MemoBook` is discarded on exit, skipping memo claim/capture.
     priv memo_uncached: bool = false
-    /// Process-unique nonzero token stamped on `ui.Group` handles for this view and draw/scope.
-    priv group_gen: u64 = 0u64
+    priv group_gen: GroupGen
+    /// Includes nested scopes, even when they roll back. The parent's own draw stays open.
+    priv last_draw: u64 = 1
 }
 
 @budget(max_heap_allocs: 0)
-priv fn next_group_gen() -> u64 {
-    let id = std.sync.next_unique_id()
-    if id == 0u64 { std.sync.next_unique_id() } else { id }
+priv fn next_group_gen<Msg>(mut v: View<Msg>) -> GroupGen {
+    v.last_draw += 1
+    GroupGen { draw: v.last_draw, ..v.group_gen }
 }
 
 /// An open container, closed exactly once by `View.end`.
 pub linear struct Group {
     priv node: u32
-    priv gen: u64
+    priv gen: GroupGen
 }
 
 @budget(max_heap_allocs: 0)
@@ -131,6 +156,15 @@ pub fn View.empty<Msg>(vw: f32, vh: f32) -> ui.View<Msg> {
 }
 
 pub fn View.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.View<Msg> {
+    new_view<Msg>(cap, vw, vh, GroupGen { root: .Live(std.sync.next_unique_id()) })
+}
+
+/// Creates a view with session-local group identities, including across `begin` and `scope`.
+pub fn Headless.view<Msg>(mut h: Headless, cap: u64, vw: f32, vh: f32) -> View<Msg> {
+    new_view<Msg>(cap, vw, vh, GroupGen { root: next_root(mut h) })
+}
+
+priv fn new_view<Msg>(cap: u64, vw: f32, vh: f32, group_gen: GroupGen) -> View<Msg> {
     let open_cap = ui.engine.sub_cap(cap, 64u64, cap)
     let ord_cap = if cap == 0u64 { 1u64 } else { open_cap + 1u64 }
     let next_ord = Vec.with_capacity<u32>(ord_cap)
@@ -150,7 +184,7 @@ pub fn View.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.View<Msg> {
         hovered: ui.Id.none()
         reads_viewport: false
         reads_hover: false
-        group_gen: next_group_gen()
+        group_gen
     }
 }
 
@@ -194,7 +228,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
     v.memo_edit_floor = std.u64.MAX
     v.memo_poisoned = false
-    v.group_gen = next_group_gen()
+    v.group_gen = next_group_gen(mut v)
 }
 
 /// The viewport's size without marking the frame viewport-dependent, so resizes can relayout.
@@ -1163,6 +1197,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
     v.next_ord[start_open] = 0u32
     let msg_floor = v.decl.len()
     v.scopes.push(ui.engine.KeyScope { depth: start_open, id: child_scope_id })
+    let group_gen = next_group_gen(mut v)
     ui.View<Child> {
         window: v.window
         decl: std.mem.replace(mut v.decl, ui.engine.decl_empty())
@@ -1200,7 +1235,8 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         measure_fill_rev: v.measure_fill_rev
         edit_gen: v.edit_gen
         memo_uncached: true
-        group_gen: next_group_gen()
+        group_gen
+        last_draw: group_gen.draw
     }
 }
 
@@ -1245,6 +1281,7 @@ priv fn scope_restore_buffers<Msg, Child>(
     v.reads_measure = v.reads_measure || child.reads_measure
     v.measure_miss = v.measure_miss || child.measure_miss
     v.edit_gen = child.edit_gen
+    v.last_draw = child.last_draw
     if child.memo_poisoned {
         v.memo.recording = .None
         v.memo_poisoned = true
@@ -1448,7 +1485,7 @@ pub fn View.scope<Msg, Child>(
 pub fn View.try_end<Msg>(mut v: ui.View<Msg>, move g: ui.Group) -> Option<ui.Group> {
     let depth = v.open.len()
     let min_depth = if v.scopes.len() > 0 { v.scopes[v.scopes.len() - 1].depth } else { 0 }
-    if depth > min_depth && g.gen != 0u64 && g.gen == v.group_gen && v.open[depth - 1] == g.node && g.node.to_u64() < v.decl.end.len() {
+    if depth > min_depth && g.gen == v.group_gen && v.open[depth - 1] == g.node && g.node.to_u64() < v.decl.end.len() {
         let node = ui.Group.into_node(move g)
         v.last_closed = node
         v.decl.end[node.to_u64()] = v.decl.id.len().to_u32()
@@ -2033,6 +2070,7 @@ pub struct FieldBinding {
     value_len: u32 = 0
     read_only: bool = false
     pub input_owner: FieldBinding.InputOwner = .Scene
+    pub keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}
     editor: Option<EditorTarget> = .None
     /// Scrollable top inset (pt) above a multiline field's resting text rect.
     pub top_inset: f32 = 0.0
@@ -2691,6 +2729,22 @@ pub enum ReturnKey {
     Go
 }
 
+/// Input hints for the iOS software keyboard. These do not validate or mask text.
+@derive(Copy, Eq)
+pub struct KeyboardTraits {
+    pub kind: ui.KeyboardKind = .Text
+    pub capitalization: ui.Capitalization = .Sentences
+    pub correction: ui.Autocorrection = .Off
+    pub return_key: ui.ReturnKey = .Done
+}
+
+@derive(Copy, Eq)
+pub enum KeyboardKind { Text, Url, Email, Search, Ascii, Phone, Number, Decimal }
+@derive(Copy, Eq)
+pub enum Capitalization { Sentences, None, Words, All }
+@derive(Copy, Eq)
+pub enum Autocorrection { Off, On, System }
+
 /// Flat `Copy` layout and styling descriptor passed to [[View.field]] and [[View.text_field]].
 ///
 /// Defaults match single-line field defaults (`Fill` x `Fixed(34.0)`, `StyleId.none()`,
@@ -2702,6 +2756,8 @@ pub struct FieldSpec {
     /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
     font: Option<ui.Font> = Option.None
     style: ui.StyleId = ui.StyleId.none()
+    /// iOS single-line input traits, applied whenever UIKit mirrors this field.
+    pub keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}
     /// Scrollable top inset (pt) above a multiline platform field's resting text rect.
     pub top_inset: f32 = 0.0
     /// Vertical scroll offset (pt, >= 0) applied when the scene paints a multiline platform field.
@@ -2737,6 +2793,7 @@ pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
     declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, value, selection, rev,
         if multiline { .MultiLine } else { .SingleLine }, false, .Platform)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
     if multiline && v.fields.len() > 0u64 {
         let last = v.fields.len() - 1u64
         if spec.top_inset > 0.0 && std.f32.is_finite(spec.top_inset) {
@@ -2751,9 +2808,10 @@ pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str
     }
 }
 
-priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
+priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    declare_field_styled(mut v, key, label, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
+    declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, .Scene)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
     if v.request is .Some(_) {
         return take_field_change(mut v, f)
     }
@@ -2775,7 +2833,15 @@ priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.Te
 /// picker, or `v.on_key(.Backspace, ui.Mods {}, msg)` when the value is empty).
 @inline
 pub fn View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: |move ui.FieldChange| -> Msg) {
-    let emitted = text_field_declare(mut v, key, label, f, spec)
+    let emitted = text_field_declare(mut v, key, label, label, f, spec)
+    if emitted is .Some(change) { v.reply = .Some(send(move change)) }
+}
+
+/// Like text_field with a separate empty-state example. Only label names the accessible control.
+@inline
+pub fn View.text_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec,
+    hint: str, send: |move ui.FieldChange| -> Msg) {
+    let emitted = text_field_declare(mut v, key, label, hint, f, spec)
     if emitted is .Some(change) { v.reply = .Some(send(move change)) }
 }
 
@@ -2799,6 +2865,7 @@ priv fn simple_field_declare_in<Msg>(
     mut book: ui.engine.SimpleFieldBook,
     key: str,
     label: str,
+    hint: str,
     w: Sizing,
     h: Sizing,
     font: Font,
@@ -2824,7 +2891,7 @@ priv fn simple_field_declare_in<Msg>(
             f.set(clean)
         }
     }
-    declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
+    declare_field_with_hint(mut v, key, label, hint, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, .Scene)
     let emitted: Option<str> = if v.request is .Some(_) {
         let change = take_field_change(mut v, f)
         if change is .Some(item) {
@@ -2850,6 +2917,7 @@ priv fn simple_field_declare<Msg>(
     mut v: View<Msg>,
     key: str,
     label: str,
+    hint: str,
     w: Sizing,
     h: Sizing,
     font: Font,
@@ -2858,12 +2926,14 @@ priv fn simple_field_declare<Msg>(
 ) -> Option<str> {
     let book = std.mem.replace(mut v.simple_fields, ui.engine.SimpleFieldBook {})
     defer { v.simple_fields = move book }
-    simple_field_declare_in(mut v, mut book, key, label, w, h, font, style_slot, value)
+    simple_field_declare_in(mut v, mut book, key, label, hint, w, h, font, style_slot, value)
 }
 
-priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec) -> Option<str> {
+priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, hint: str) -> Option<str> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    simple_field_declare(mut v, key, label, spec.w, spec.h, font, slot, value)
+    let emitted = simple_field_declare(mut v, key, label, hint, spec.w, spec.h, font, slot, value)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
+    emitted
 }
 
 /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state
@@ -2872,7 +2942,15 @@ priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, v
 /// Accepts bare `fn` pointers as well as inline and capturing closures.
 @inline
 pub fn View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg) {
-    let emitted = simple_field_declare_spec(mut v, key, label, value, spec)
+    let emitted = simple_field_declare_spec(mut v, key, label, value, spec, label)
+    if emitted is .Some(next) { v.reply = .Some(send(move next)) }
+}
+
+/// Like field with a separate hint that never enters the editable value.
+@inline
+pub fn View.field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec,
+    hint: str, send: |move str| -> Msg) {
+    let emitted = simple_field_declare_spec(mut v, key, label, value, spec, hint)
     if emitted is .Some(next) { v.reply = .Some(send(move next)) }
 }
 
