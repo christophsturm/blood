@@ -513,7 +513,7 @@ uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint
 
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
     BloodSurface *s = surface(host);
-    if (!s || !s.renderer || image == 0 || image > UINT32_MAX) return 0;
+    if (!s || !s.renderer || image == 0 || image > UI_MAX_IMAGES) return 0;
     @autoreleasepool {
         ui_metal_release_image(s.renderer, (uint32_t)image);
     }

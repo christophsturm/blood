@@ -1,6 +1,20 @@
-/// A UIKit scene drives one window on the main thread. The three WindowHost calls
-/// borrow its native surface only during frame(); nothing native escapes into draw.
+/// A UIKit scene drives one window on the main thread. WindowHost calls borrow
+/// its native surface only during the event callback.
 namespace ui.ios
+
+/// Uploads straight-alpha sRGB RGBA8 for View.image during blood_ios_event.
+/// Save the resulting ID for this surface only. Pass it as the fifth argument to update
+/// its pixels. Returns ImageId.none() on failure, leaving any old image intact.
+pub fn upload_image(handle: u64, rgba: [u8], w: u64, h: u64, replace: ui.ImageId = ui.ImageId.none()) -> ui.ImageId needs { ui.WindowHost } {
+    if handle == 0 || replace.is_external() { return ui.ImageId.none() }
+    ui.ImageId { raw: ui.WindowHost.image(handle, replace.raw.to_u64(), rgba, w, h).to_u32() }
+}
+
+/// Frees an uploaded image in the owning surface's event callback.
+pub fn release_image(handle: u64, id: ui.ImageId) needs { ui.WindowHost } {
+    if handle == 0 || id.is_none() || id.is_external() { return }
+    let _ = ui.WindowHost.release_image(handle, id.raw.to_u64())
+}
 
 /// Request bit asking the host to keep `CADisplayLink` unpaused for the next frame.
 pub const REQ_WANTS_FRAME: u32 = 1u32
