@@ -91,15 +91,15 @@ pub struct TypesWalk {
     spliced: bool
 }
 
-/// The four rows a body can make the closure read, answered in ONE pass over `d.exprs` instead
-/// of one scan each: a `==`/`!=` (std.Eq), a `<`/`<=`/`>`/`>=` (std.Ord), a `for … in <seq>`
-/// (std.Iter) and a `T.check(x)` (std.Option). Coarse like its single-scan twins: which call the
-/// checker answers is narrowed later, and a row joined and unused is harmless.
+/// Collect implicit std dependencies in one pass over `d.exprs`. Equality, ordering, iteration
+/// and refine checks can use Eq, Ord, Iter and Option. A provide can need Shared.release_mutex
+/// when its layer owns a shared mutex. The checker narrows these candidates later.
 @derive(Copy)
-pub struct FrontExprFlags { has_eq: bool, has_ord: bool, has_for: bool, has_refine_check: bool }
+pub struct FrontExprFlags { has_eq: bool, has_ord: bool, has_for: bool, has_refine_check: bool, priv has_provide: bool = false }
 
 priv fn front_expr_flag_step(d: blood.Def, e: std.meta.ExprNode, mut f: FrontExprFlags) {
     match e {
+        .Provide | .ProvideItems => f.has_provide = true
         std.meta.ExprNode.Binary { op, .. } => if op is std.meta.BinOp.Eq || op is std.meta.BinOp.Ne { f.has_eq = true } else if op is std.meta.BinOp.Lt || op is std.meta.BinOp.Le || op is std.meta.BinOp.Gt || op is std.meta.BinOp.Ge { f.has_ord = true }
         std.meta.ExprNode.For { each } => if each.source is std.meta.ForSource.Seq { f.has_for = true }
         std.meta.ExprNode.List { clause: Option.Some(value), .. } => if value.source is std.meta.ForSource.Seq { f.has_for = true }
@@ -123,7 +123,7 @@ priv fn front_expr_flag_step(d: blood.Def, e: std.meta.ExprNode, mut f: FrontExp
 pub fn front_expr_flags(d: blood.Def) -> FrontExprFlags {
     let f = FrontExprFlags { has_eq: false, has_ord: false, has_for: false, has_refine_check: false }
     for e in d.exprs {
-        if f.has_eq && f.has_ord && f.has_for && f.has_refine_check { break }
+        if f.has_eq && f.has_ord && f.has_for && f.has_refine_check && f.has_provide { break }
         front_expr_flag_step(d, e, mut f)
     }
     f

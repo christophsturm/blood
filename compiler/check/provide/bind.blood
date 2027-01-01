@@ -238,7 +238,7 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
             errdefer { s.b.unwinds.truncate(sc) }
             let depth = s.b.unwinds.len()
             let released: Option<DeferId> = if p.binder is blood.Binder.Move && live is Option.Some {
-                if layer_state_takers(env, owner.path, owner.sig, param.to_u32(), here)?.len() != 0 { Option.None } else { provide_state_defer(env, mut s, lid, r.expr)? }
+                if layer_state_takers(env, owner.path, owner.sig, param.to_u32(), here)?.len() != 0 { Option.None } else { provide_state_defer(env, mut s, lid, r)? }
             } else { Option.None }
             let next_linear: Option<u64> = if prior_linear is Option.Some { prior_linear }
                 else if p.binder is blood.Binder.Move && released is Option.None && ref_linear(env, mut s, pty, arg_at)? { Option<u64>.Some(param) }
@@ -309,7 +309,7 @@ priv fn provide_run_let(env: Env, mut s: State, r: Request, inner: Request, plan
     let sc = s.b.open_scope([blood.Ordinal.of(lid.to_u64())])
     errdefer { s.b.unwinds.truncate(sc) }
     let depth = s.b.unwinds.len()
-    let released: Option<DeferId> = if layer_state_takers(env, owner_path, owner_sig, slot.to_u32(), here)?.len() != 0 { Option.None } else { provide_state_defer(env, mut s, lid, r.expr)? }
+    let released: Option<DeferId> = if layer_state_takers(env, owner_path, owner_sig, slot.to_u32(), here)?.len() != 0 { Option.None } else { provide_state_defer(env, mut s, lid, r)? }
     let b = provide_run(env, mut s, r, next, plan, at + 1, Option<u64>.None)?
     let out = match released {
         Option.Some(id) => flow_cleanup_leave(env, mut s, depth, id, [], b, r.expr, here)?
@@ -421,7 +421,7 @@ priv fn provide_binary(env: Env, mut s: State, op: std.meta.BinOp, lhs: u32, rhs
 }
 
 /// Inline linear sync wrappers whose first field owns the entire payload (`atomic_into_inner`
-/// drops no separate heap allocation). `Shared<T>` uses [[provide_release_shared]]; `Channel<T>`
+/// drops no separate heap allocation). `Shared<T>` releases its box separately. `Channel<T>`
 /// and `Sink<T>` hold a refcounted `ChanCell<T>` pointer (`priv ptr: u64`) with lock/close/wake
 /// semantics, so unwrapping to `u64` would leak the block and buffered items.
 priv fn provide_linear_sync(o: blood.NominalOrigin) -> bool {
@@ -515,9 +515,39 @@ priv fn provide_release_shared(env: Env, mut s: State, moved: u32, elem_ty: bloo
     let _ = v_if_end(env, mut s, f, none, origin)?
 }
 
+/// Use the same checked call as an explicit release. This keeps the mutex's poison,
+/// lockdep and last-owner protocol in std, and exposes the call to the verdict walk.
+/// Other Shared payloads and environments without a vouched release retain raw cleanup.
+priv fn provide_release_mutex(env: Env, mut s: State, r: Request, moved: u32, elem: blood.TyId) -> bool fails { blood.Rejected, blood.Unsupported } {
+    let at = site(r.expr)
+    let .Named { slot, args } = pat_node(s.b.g.types, elem, at)? else { return false }
+    if args.len() != 1 || !std_backing_vouched(env, slot) { return false }
+    let .Struct { origin, ownership: .Linear, .. } = nominal_sig_view(env, slot, at)?.node else { return false }
+    if origin != blood.STD_SYNC_MUTEX_ORIGIN || !call_discardable(env, mut s, args[0], at)?
+        || !check_type_crossing(env, s.b.g.types, args[0], .Portable, at)? { return false }
+    for i in 0..env.sigs.slot.len() {
+        let row = env.sigs.slot[i]
+        if row.to_u64() >= env.sigs.names.len() || env.sigs.names[row] != "std.sync.Shared.release_mutex"
+            || !provide_row_vouched(env, row, .Std) || !blood.slot_rows_ok(i + 1) { continue }
+        let t = target_path(env, blood.SlotPath { slots: [] }, blood.SlotPath { slots: [i.to_u16()] }, at)?
+        let .Fn { params, ret, needs, fails: errors, intrinsic: .None, .. } = t.sig.node else { return false }
+        if params.len() != 1 || !(params[0].binder is .Move) || needs.len() != 0 || errors.len() != 0
+            || !(pat_node(t.sig.types, ret, at)? is .Unit) { return false }
+        let req = child_mode(r, r.expr, .Synth)
+        let inf = fn_call_start(env, mut s, req, t, [], .None)?
+        let mark = v_mark(s)
+        let arg = call_arg_checked(env, mut s, req, t, mut inf, params[0], mark, moved, .Move, .None, r.expr)?
+        let release = provide_call_finish(env, mut s, req, t, inf, [arg])?
+        let _ = v_value(env, mut s, release)?
+        return true
+    }
+    false
+}
+
 /// Defers the release of layer state `lid` when its type is a linear sync holder: a `Shared`
 /// cell's count dropped, any other holder unwrapped to its value and that dropped.
-priv fn provide_state_defer(env: Env, mut s: State, lid: u32, origin: std.meta.Expr) -> Option<DeferId> fails { blood.Rejected, blood.Unsupported } {
+priv fn provide_state_defer(env: Env, mut s: State, lid: u32, r: Request) -> Option<DeferId> fails { blood.Rejected, blood.Unsupported } {
+    let origin = r.expr
     let at = site(origin)
     let cur_ty = s.b.g.locals.rows[lid.to_u64()].ty
     let Option.Some((is_shared, a0)) = provide_sync_holder(env, s.b.g.types, cur_ty, at)? else { return Option.None }
@@ -526,7 +556,9 @@ priv fn provide_state_defer(env: Env, mut s: State, lid: u32, origin: std.meta.E
     let place = v_new(mut s, VShape.Place { local: lid, path: [] }, cur_ty, origin)
     let moved = v_new(mut s, VShape.Use { place, access: blood.Binder.Move, copy: false }, cur_ty, origin)
     if is_shared {
-        provide_release_shared(env, mut s, moved, a0[0], unit_ty, origin)?
+        if !provide_release_mutex(env, mut s, r, moved, a0[0])? {
+            provide_release_shared(env, mut s, moved, a0[0], unit_ty, origin)?
+        }
     } else {
         let (cur, drop_ty) = provide_unwrap_linear(env, mut s, moved, cur_ty, origin)?
         let tmp = new_local(mut s, drop_ty, blood.Binder.Move)
@@ -641,15 +673,17 @@ priv fn provide_step_call(env: Env, mut s: State, r: Request, owner_path: blood.
     if args.len() < params.len() {
         call_append_defaults(env, mut s, req, ct, params, mut inf, ct.path, ct.sig, defaults, params.len(), Option.None, mut checked)?
     }
-    // Step calls have no AST node of their own and reuse `origin` for spans, so suppress
-    // `SealPatch` writes (including any deferred `PendingCall` queued by `fn_call_finish`).
-    let wired = {
-        s.elab.suppress_patches += 1
-        defer { s.elab.suppress_patches -= 1 }
-        fn_call_finish(env, mut s, req, ct, inf, checked)?
-    }
+    let wired = provide_call_finish(env, mut s, req, ct, inf, checked)?
     for p in failure_row(s, wired) { raise_path(env, mut s, p, at)? }
     wired
+}
+
+/// Step and cleanup calls reuse the provide's span and have no source call to patch.
+/// Suppress seal patches even for a pending call queued by `fn_call_finish`.
+priv fn provide_call_finish(env: Env, mut s: State, req: Request, t: Target, inf: Infer, checked: Vec<CArg>) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    s.elab.suppress_patches += 1
+    defer { s.elab.suppress_patches -= 1 }
+    fn_call_finish(env, mut s, req, t, inf, checked)?
 }
 
 /// Canonical layer slot `slot` (constructor parameter or earlier `let` field) of provider `index`

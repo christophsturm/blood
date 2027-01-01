@@ -249,8 +249,8 @@ priv fn qt_take_row<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: 
     if !w.base.contains(row) { w.tail.push(row) }
 }
 
-/// Cached lookup of one `std` operator target (`Eq`, `Ord`, `Iter`, `Option`) for a single
-/// `front_run_types` call (across closure iterations and `.RetryDeclarations`).
+/// Cached lookup of one implicit `std` target for a single `front_run_types` call
+/// (across closure iterations and `.RetryDeclarations`).
 @derive(Copy)
 priv enum QtStdRow {
     Unread
@@ -263,17 +263,17 @@ priv struct QtStdRows {
     priv ord: QtStdRow = .Unread
     priv iter: QtStdRow = .Unread
     priv option: QtStdRow = .Unread
+    priv release_mutex: QtStdRow = .Unread
 }
 
-/// Add the standard definition a written operator answers through: the trait row of `==`, `<` or
-/// `for`, or the `Option` a refine check reads, as its package binds it. Its row must join the slot
-/// table so the checker's origin probe finds it; its impls arrive from the same buckets.
-priv fn qt_std_rows<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R, label: str, mut w: QtClosure, mut cached: QtStdRow) fails { blood_core.ReadFault } {
+/// Add the standard definition an operator or generated cleanup calls, as its package binds it.
+/// Its row must join the slot table so the checker finds it. Its impls arrive from the same buckets.
+priv fn qt_std_rows<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R, label: str, mut w: QtClosure, mut cached: QtStdRow, ns: str = "std") fails { blood_core.ReadFault } {
     let id = match cached {
         .Present(id) => id
         .Absent => return
         .Unread => {
-            let name = blood.store_v2.named("std", "std", label)
+            let name = blood.store_v2.named("std", ns, label)
             let bytes = match qt_input(mut ctx, blood.store_v2.candidate(name))? {
                 .Some(bytes) => bytes
                 .None => {
