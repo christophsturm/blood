@@ -53,7 +53,7 @@ Responsive: prefer `ui.Sizing` (`.Fill`, `.Hug`, `.Fixed`), `min_*`/`max_*`, `v.
 
 ## Draw-purity and redraw traps
 
-Cache tests with `ui.Headless.new()`, `ui.FakeShell` and `ui.OutlineText`. Warm `ui.Window.headless(.Dark)` twice and `invalidate()` before counting allocations.
+In `namespace ui`, use `Headless.new()`, `FakeShell` and `OutlineText` for cached tests. For `Window.headless(.Dark)` with `TestText` or `Tape.run`/`run_with`, warm twice and `invalidate()` before counting allocations.
 
 - `draw` replays on event probes and `v.measure_text`/`measure_bytes` misses (up to `ui.engine.MAX_MEASURE_PASSES` = 4): no I/O, mutation or RNG; `return` exits only the block.
 - Never cache `StyleId` across frames. `v.hovered()`/`is_hovered`/`hover_within` rebuild `draw` instead of paint-only `hover_*`.
