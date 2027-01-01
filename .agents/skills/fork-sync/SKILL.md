@@ -1,13 +1,13 @@
 ---
 name: fork-sync
-description: Bring the local Blood fork up to date with upstream - fast-forward dev, rebase the local rules branch and every feature branch, rebuild the integration branch and reinstall the integration compiler. Use when asked to pull, rebase, sync or update from upstream Blood, or to rebuild the integration branch or integration build from scratch.
+description: Sync the Blood fork to a stable upstream release, rebase the rules and feature branches, rebuild integration and reinstall the compiler. Use when asked to sync or update Blood, or to rebuild integration from scratch.
 ---
 
 # Sync the fork with upstream
 
 Only the integrator in the main checkout runs this procedure. Read the current rules and branch table with `git show local:AGENTS.local.md`. For a batch of finished fixes, follow “Integrating a batch” there instead. Nothing here pushes.
 
-The layers, bottom to top: `dev` (upstream) → `local` (rule files and skills) → one branch per feature → `integration`.
+Starting with `v0.0.31`, build `local` on the selected stable release tag, then rebase the features and rebuild `integration`. Keep `dev` as a tracking mirror. A request to refresh the mirror alone ends after fast-forwarding it.
 
 Work through the steps in order and keep a checklist. Stop and report, without guessing, if a rebase conflict is in code you cannot judge.
 
@@ -19,14 +19,28 @@ Keep the primary checkout on `integration`. Use linked worktrees for `local`, th
 
 ```sh
 git status --short                       # must be empty; commit or ask if not
-git fetch origin
-git rev-list --count dev..origin/dev     # how far behind
-git show origin/dev:.github/release/seed.json   # the pinned seed
 old_local=$(git rev-parse local)
 old_edits=$(git rev-parse ui-ios-field-edits)
+first_local=$(git log -1 --first-parent --diff-filter=A --format=%H local -- AGENTS.local.md)
+old_base=$(git rev-parse "$first_local^")
+git diff --name-only "$old_base" "$old_local"
+git fetch origin
+git ls-remote --refs --tags --sort=-version:refname origin 'refs/tags/v*' |
+  awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' | head
 ```
 
-If the pinned tag changed, install it (`blood toolchain install X.Y.Z`, no leading `v`) and use it for everything below. Never build with an older seed "to see if it still works".
+Verify the old base by checking that the diff contains only our rule files and skills. Select the newest stable tag listed, or the release Christoph specified. If no stable release from `v0.0.31` onward is available, retain the current base. Never roll back to `v0.0.30` or advance to a development snapshot as a fallback.
+
+Set `release` to the chosen tag name, such as `v0.0.31`. Fetch it from upstream and record the exact commit and its bootstrap seed.
+
+```sh
+git fetch origin tag "$release"
+base=$(git rev-parse "refs/tags/$release^{commit}")
+seed=$(git show "$base:.github/release/seed.json" | jq -er '.tag')
+git rev-list --count "$old_base..$base"
+```
+
+If `base` equals `old_base`, the fork is already on this release. Skip the rebase. Rebuild only if requested. If the seed is missing, install it with `blood toolchain install "${seed#v}"`. Follow the toolchain instructions in `AGENTS.local.md`.
 
 Record each combined branch's own commits separately, oldest first, before moving `local`.
 
@@ -37,13 +51,15 @@ git log --first-parent --no-merges --reverse --format='%H %s' local..integration
 
 Feature commits arrive through merges. The non-merge commits on each first-parent line include the tests that depend on several fixes.
 
-## 2. Move `dev` and `local`
+## 2. Refresh the mirror and rebase the rules
 
-In the `local` worktree, confirm that `dev` can fast-forward and is free before moving it.
+In the `local` worktree, confirm that `dev` is free before refreshing the mirror. Replay only the rules onto the release commit. A release can be cut from a different branch than the previous base.
 
 ```sh
-git branch -f dev origin/dev
-git rebase dev local
+git merge-base --is-ancestor dev origin/dev && git branch -f dev origin/dev
+git rebase --onto "$base" "$old_base" local
+git merge-base --is-ancestor "$base" local
+git diff --name-only "$base" local
 ```
 
 `local` only adds files of ours and one line in `CLAUDE.md`, so a conflict here means upstream changed `CLAUDE.md` or added a file with one of our names. Then, if upstream changed `AGENTS.md`:
@@ -76,7 +92,7 @@ If a rule file has to change during the sync (upstream renamed a gate, a new see
 
 Per branch, with `local` as the base (see the finish gate in `AGENTS.local.md`). A branch that touches `compiler/` needs its own compiler built into the scratchpad and its tests run with that binary.
 
-Lint prints upstream's own findings too. To see whether any are ours, use `ratchet-diff`, or lint the same paths on `dev` with the same binary and diff the two outputs.
+Lint prints upstream's own findings too. Use `ratchet-diff` against `local`, or compare the same paths on the selected release with the same binary.
 
 `blood-dev kaizen --strict` on `local` and on every branch. It has caught what tests did not:
 
@@ -108,6 +124,7 @@ Run the install commands in “Integrating a batch” in `AGENTS.local.md` once 
 
 With `~/.blood/toolchains/integration` first on `PATH`:
 
+- On a release sync, verify that `blood --version` matches the selected release. In a scratch consumer with a plain `.Blood` dependency, run `blood pkg lock`, `blood pkg fetch` and `blood --frozen check`. Verify the dependency's locked commit equals `base`. Report any mismatch before recommending a package update.
 - The tests of every feature: `std/perf_tests.blood std/rt/buf_tests.blood std/sync/shared_tests.blood std/hot_tests.blood pkg/tree_sitter/ compiler/ir/intrinsics_tests.blood compiler/query/stage_unit_tests.blood`, and `-k steps` in `compiler/asm/native_tests.blood compiler/cfg/cfg_tests.blood`. For `pure-ui-tests`, include the tests from `git diff --name-only local...pure-ui-tests -- 'pkg/ui/*_tests.blood'`. Add the tests of any branch added since.
 - The runtime tests again under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1`.
 - `blood check` and `blood lint` on `pkg/tree_sitter/ apps/ts-corpus/`.
@@ -117,4 +134,4 @@ With `~/.blood/toolchains/integration` first on `PATH`:
 
 - If a branch was renamed, dropped, or made unnecessary because upstream now has the feature: delete the branch, fix the table in `AGENTS.local.md` on `local` (see "Changing the rules" there), and say so.
 - Remind that projects depending on `integration` need `blood pkg update`.
-- Report: commits pulled, conflicts and how each was resolved, results per branch and for `integration`, what was not run, and that nothing was pushed.
+- Report the release tag and commit, seed, installed version, conflicts and resolutions, results per branch and for `integration`, anything not run and that nothing was pushed.

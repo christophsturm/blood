@@ -79,8 +79,9 @@ Even when asked to file an issue or reply, give Christoph a draft in chat or a l
 ## The model
 
 - `origin` is `anomalyco/blood` and stays read-only. Upstream accepts issues and ignores pasted patches. Push to a fork only when Christoph explicitly requests that Git push in the current conversation. A push request never authorizes a GitHub post.
-- `dev` is a plain copy of `origin/dev`. Never commit on it.
-- `local` is `dev` plus our rule files and skills, and nothing else: this file, `AGENTS.override.md`, the extra line in `CLAUDE.md`, and `.agents/skills/` (with the `.claude/skills` links). No code. Every other branch of ours is built on it, so every branch carries the rules.
+- Starting with `v0.0.31`, base the fork on the latest stable Blood release tag from `origin` when syncing. Keep the existing base until that release is available. Plain `.Blood` dependencies resolve by compiler version, so the compiler, std and upstream packages need to come from the same release.
+- `dev` mirrors `origin/dev` for tracking upstream. Never commit on it. Updating this mirror leaves the fork base unchanged.
+- `local` adds only our rules and skills to the selected base. These are this file, `AGENTS.override.md`, the extra line in `CLAUDE.md`, and `.agents/skills/` (with the `.claude/skills` links). Every feature branch starts from `local`.
 - Each change lives on its own branch cut from `local`, one branch per upstream issue (filed or planned), so each can be described and dropped on its own. Inspect it with `git diff local...<branch>`. For a dependent branch, use its parent in place of `local`.
 - `integration` contains `local`, the tested fixes merged with `--no-ff` and a few commits that need more than one feature. It is rebuilt from scratch on every upstream sync, so nothing may live only there except those commits. Other projects use the compiler installed at `~/.blood/toolchains/integration/`.
 
@@ -112,18 +113,19 @@ Only on `integration` (found again with the command in the `fork-sync` skill): t
 
 ## Toolchain
 
-No `blood` is on `PATH`. Build and test with the seed that `.github/release/seed.json` pins, and with no other version:
+The release tag selects the source. Its `.github/release/seed.json` selects the bootstrap compiler, which may be one release older. From the checkout root, put that seed on `PATH`.
 
 ```sh
-export PATH=~/.blood/toolchains/v0.0.30:$PATH   # the tag from seed.json; install with: blood toolchain install 0.0.30
+seed=$(jq -er '.tag' .github/release/seed.json)
+export PATH="$HOME/.blood/toolchains/$seed:$PATH"
 ```
 
 A change to `std/`, `pkg/` or `apps/` only: the seed tests the working tree directly. A change to `compiler/`: build a compiler from the branch into the session scratchpad (`blood build blood.drive.main -o <scratchpad>/blood`, about a minute) and test with that one. When `std/` on the branch uses something the seed does not know (the step counter does), `check`, `lint` and `ratchet-diff` also need that compiler first on `PATH` (`ratchet-diff` runs whichever `blood` comes first).
 
-`blood-dev` is built from the checkout, as upstream's CI does, because the seed's copy falls behind the repo within a day (its `kaizen` then fails on plain `dev`). It takes a few seconds:
+Build `blood-dev` from the checkout as upstream's CI does, so its checks match the selected source.
 
 ```sh
-BLOOD_STD_STORE=0 sh tools/build-bdev.sh ~/.blood/toolchains/v0.0.30/blood <scratchpad>/bdev/src <scratchpad>/bdev/db <scratchpad>/bdev/blood-dev
+BLOOD_STD_STORE=0 sh tools/build-bdev.sh "$HOME/.blood/toolchains/$seed/blood" <scratchpad>/bdev/src <scratchpad>/bdev/db <scratchpad>/bdev/blood-dev
 ```
 
 Use that binary wherever this file or the skill says `blood-dev`.
@@ -162,7 +164,7 @@ For table-only edits or while workers are active, defer feature rebases as a gro
 
 6. Put `$T` first on `PATH` and run every feature's tests, including the new regressions and combined tests (see step 7 of `fork-sync`). Report the integrated SHA, which fixes it includes, any omissions and whether the installed build passed.
 
-A project outside this repo depends on a package of ours with `source: .Git { url: "file:///Volumes/thundy/Projects/lang/blood", branch: "integration", path: "pkg/<name>" }`, and needs `blood pkg update` after `integration` changes.
+Use plain `source: .Blood` for upstream packages that should follow the installed release. Check the consumer's lockfile when upgrading. Existing Git pins require an explicit manifest change to return to `.Blood`. For packages with fork changes, a local consumer can use `source: .Git { url: "file:///Volumes/thundy/Projects/lang/blood", branch: "integration", path: "pkg/<name>" }` and run `blood pkg update` after `integration` changes.
 
 ## Conflict feedback
 
