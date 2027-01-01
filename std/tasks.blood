@@ -580,11 +580,16 @@ pub service Tasks {
     /// keep it. For many concurrent sockets, prefer `std.sys.Poll`.
     fn carrier_limit() -> u64
 }
+/// Read the dynamic token without including the operation that installs a new scope.
+priv fn current_cancel_token() -> CancelToken {
+    make_cancel_token(std.rt.task_tls_read(std.rt.TLS_CANCEL_CELL), std.rt.task_tls_read(std.rt.TLS_CANCEL_HUB))
+}
+
 /// This thread's (in the VM, this fiber's) dynamic cancellation chain. Never a provider
 /// or a frame: a helper can inherit cancellation but cannot close or fork on its caller.
 @inline
 pub fn std.rt.exchange_scope(next: Option<CancelToken>) -> CancelToken {
-    let previous = make_cancel_token(std.rt.task_tls_read(std.rt.TLS_CANCEL_CELL), std.rt.task_tls_read(std.rt.TLS_CANCEL_HUB))
+    let previous = current_cancel_token()
     if next is .Some(tok) {
         std.rt.task_tls_write(std.rt.TLS_CANCEL_CELL, tok.cancel_addr)
         std.rt.task_tls_write(std.rt.TLS_CANCEL_HUB, tok.parent_addr)
@@ -1383,14 +1388,15 @@ pub const std.rt.CANCEL_SCOPE_CANCELLED: u8 = 2u8
 pub fn std.rt.cancel_scope_state() -> u8 {
     if std.perf.steps() != 0u64 { return std.rt.CANCEL_SCOPE_NONE }
     if std.rt.interrupt_masked() { return std.rt.CANCEL_SCOPE_NONE }
-    let tok = std.rt.exchange_scope(.None)
+    let tok = current_cancel_token()
     if tok.cancel_addr == 0u64 && tok.parent_addr == 0u64 { return std.rt.CANCEL_SCOPE_NONE }
     if det_is_cancelled(tok) { std.rt.CANCEL_SCOPE_CANCELLED } else { std.rt.CANCEL_SCOPE_LIVE }
 }
 
 /// Whether the calling thread runs inside a cancelled native task scope (or has a cancelled
 /// ancestor scope), matching [[std.rt.cancel_scope_state]], [[std.sync.wait_any]], and
-/// [[std.sys.Poll.Live]]. Always `false` outside a scope and under the BIR VM.
+/// [[std.sys.Poll.Live]]. Always `false` outside a scope and under the BIR VM. Checking this
+/// from an isolated test preserves verdict caching. Installing a scope still requires execution.
 pub fn scope_cancelled() -> bool {
     std.rt.cancel_scope_state() == std.rt.CANCEL_SCOPE_CANCELLED
 }

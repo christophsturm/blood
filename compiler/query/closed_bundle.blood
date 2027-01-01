@@ -466,6 +466,8 @@ priv enum SyncBoundaryOps {
     Deterministic,
     /// No nondeterministic ops in the constructor. Close verifies the counter call separately.
     Identity,
+    /// VM guard on the read-only dynamic scope probe. Close checks the native readers.
+    Scope,
     /// `CellStore` only (`Shared.new_mutex`).
     CellStore,
     /// `CellLoad` and `AtomicAddr` only (`shared_mutex_enter`).
@@ -485,8 +487,11 @@ priv struct SyncBoundaryStdEntry {
 /// with no unmasked `Fork`, fiber, native-task, or `CCall` edge, locking is single-threaded and
 /// re-entrant lock traps deterministically in `mutex_lock_slow_inner` before parking. An identity
 /// can be copied and compared across providers. Its numeric projection stays process-bound.
+/// The scope probe is read-only. The VM returns immediately and an isolated native test
+/// cannot install a cancellation token without crossing a separate process boundary.
 // compat: expires: 2027-01-28 (#8953, #3015) delete once std engine-bound marker lands
-priv const AUDITED_SYNC_BOUNDARY_STD: [SyncBoundaryStdEntry; 5] = [
+priv const AUDITED_SYNC_BOUNDARY_STD: [SyncBoundaryStdEntry; 6] = [
+    SyncBoundaryStdEntry { label: "std.rt.cancel_scope_state", ops: .Scope },
     SyncBoundaryStdEntry { label: "std.sync.Identity.fresh", ops: .Identity },
     SyncBoundaryStdEntry { label: "std.sync.Shared.new_mutex", ops: .CellStore },
     SyncBoundaryStdEntry { label: "std.sync.Shared.release_mutex", ops: .Deterministic },

@@ -165,6 +165,26 @@ test "a nested Loopback cannot read or close the outer provider's matching slot"
     }
 }
 
+test "Loopback honours native cancellation on open and read and recovers after the scope" {
+    provide { std.tasks.Tasks.Deterministic, CallTestApp, Call.Loopback } {
+        let req = ClientRequest.get("http://local.test/items/7")
+        let (_, _, body) = Call.open(req)?.into_parts()
+        scope {
+            std.tasks.scope_token().cancel()
+            let rejected = try Call.execute(req)
+            assert rejected is .Err(.Request { kind: .Cancelled, .. })
+            assert (try Call.read_body(mut body, 1)) is .Err(.Request { kind: .Cancelled, .. })
+        }
+        let resumed = try Call.read_body(mut body, 1)
+        Call.close_body(move body)?
+        let assert .Ok(chunk) = resumed
+        assert chunk.data.view_of() == b"{"
+        assert CallTestAppCtrl.hits() == 1
+        assert Call.execute(req)?.status == 200
+        assert CallTestAppCtrl.hits() == 2 && CallTestAppCtrl.route_builds() == 1
+    }
+}
+
 test "Call.Loopback supports chunked open/read_body, max_response_bytes, invalid URLs, and route conflicts" {
     provide { CallTestApp, http.Call.Loopback } {
         let opened: OpenedResponse = Call.open(ClientRequest.get("http://local.test/items/7"))?

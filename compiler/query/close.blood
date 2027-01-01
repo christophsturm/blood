@@ -3051,20 +3051,96 @@ struct CohortGroupEval {
     rows: Vec<TestManifestRow>
 }
 
+/// Only the two cancellation words may flow into the current token. The other TLS read is
+/// the interrupt mask. A reader of a new TLS word needs its own audit.
+priv fn scope_tls_offsets_ok<R: blood_core.Reads>(
+    mut ctx: R, consts: [blood.ingest.Lineage], mask: bool,
+) -> bool fails { blood_core.ReadFault } {
+    if consts.len() != (if mask { 3u64 } else { 2u64 }) { return false }
+    for c in consts {
+        let key = close_name(mut ctx, as_id(c))?
+        if key.pkg != "std" || key.ns != "std.rt" { return false }
+        if mask {
+            if key.label != "TLS_MASK_DEPTH" && key.label != "TLS_MASK_DEPTH_MASK"
+                && key.label != "TLS_SHIELD_MASK" { return false }
+        } else if key.label != "TLS_CANCEL_CELL" && key.label != "TLS_CANCEL_HUB" { return false }
+    }
+    true
+}
+
+/// A test starts outside any cancellation scope. The VM takes the steps guard and the native
+/// probe can only read the current token and its ancestors. Installing a token, creating a task
+/// or reading TLS by another route still reaches a process unit in the ordinary test walk.
+priv fn scope_reader_ok<R: blood_core.Reads>(
+    mut ctx: R, row: DevRow, parent: str, consts: [blood.ingest.Lineage],
+) -> bool fails { blood_core.ReadFault } {
+    let name = blood.declared_join(row.name.ns, blood.ingest.vis_label(row.name.label))
+    let allowed = match parent {
+        "std.rt.cancel_scope_state" => name == "std.rt.interrupt_masked"
+            || name == "std.tasks.current_cancel_token" || name == "std.tasks.det_is_cancelled"
+        "std.tasks.current_cancel_token" => name == "std.rt.task_tls_read" || name == "std.tasks.make_cancel_token"
+        "std.tasks.det_is_cancelled" => name == "std.tasks.det_is_cancelled_at" || name == "std.tasks.cancel_token_cell"
+        "std.tasks.cancel_token_cell" => name == "std.tasks.cancel_hub_addrs"
+        "std.tasks.cancel_hub_addrs" => name == "std.tasks.cancel_hub_addrs_of"
+        _ => false
+    }
+    if !allowed || row.name.pkg != "std" || row.process { return false }
+    let .Some((f, _)) = decode_checked_unit_fn(mut ctx, row.memo, row.key)? else { return false }
+    if f.export_name is .Some || !f.needs.is_empty() || !f.wired.is_empty() || f.fails is .Some { return false }
+    if name == "std.tasks.current_cancel_token" {
+        // Exactly two reads of the cancellation offsets followed by token construction.
+        if f.blocks.len() != 1 || f.blocks[0].insts.len() != 5 || !scope_tls_offsets_ok(mut ctx, consts, false)? {
+            return false
+        }
+        let b = f.blocks[0]
+        for i in [0u64, 2u64] {
+            let .LoadConstDef { dst, .. } = b.insts[i].op else { return false }
+            let .Call { args, .. } = b.insts[i + 1].op else { return false }
+            if args.len() != 1 || !(args[0] is .ByValue { reg, .. } && reg == dst) { return false }
+        }
+        return b.insts[4].op is .Call { args, dst, .. } && args.len() == 2
+            && b.term is .Return { value, .. } && value == dst
+    }
+    if name == "std.rt.interrupt_masked" && !scope_tls_offsets_ok(mut ctx, consts, true)? { return false }
+    let reads: u64 = 0
+    for block in f.blocks {
+        if block.term is .Interrupt { return false }
+        for inst in block.insts {
+            if inst.op is .CCall | .CallFn | .MakeFn | .MakeStackFn { return false }
+            if !inst_bir_op_nondet(inst.op) { continue }
+            if inst.op is .RtLoadU64 | .AtomicLoad { reads += 1 }
+            let ok = match name {
+                "std.rt.interrupt_masked" => inst.op is .RtCellAddr { cell: .Tls, .. } | .RtLoadU64
+                "std.rt.task_tls_read" => inst.op is .RtCellAddr { cell: .Tls, .. } | .AtomicLoad
+                "std.tasks.det_is_cancelled_at" | "std.tasks.cancel_token_cell" => inst.op is .AtomicLoad
+                "std.tasks.cancel_hub_addrs" => inst.op is .CellLoad
+                "std.tasks.cancel_hub_addrs_of" => inst.op is .AtomicAddr
+                _ => false
+            }
+            if !ok { return false }
+        }
+    }
+    reads <= 1
+}
+
 /// Whether every node in `start`'s reachable sub-cone stays inside trusted `std` with no C call,
 /// `CalleeEdge.Runtime`, fiber or native-task symbol, ambient process read, or unapproved `std.rt`
 /// process boundary. Stops at [[is_sync_subcone_rt_stop]] and skips only the guarded
 /// `mutex_lock_slow_inner -> park_u32_timeout` edge without marking `park_u32_timeout` visited.
-/// Impure units must live in `std.sync` or `std.rt`; referenced consts must be pure leaves.
-priv fn sync_subcone_ok(
+/// Only verified cancellation readers may also reach impure `std.tasks` units. Referenced
+/// constants must be pure leaves.
+priv fn sync_subcone_ok<R: blood_core.Reads>(
+    mut ctx: R,
     start: CloseNode,
     units: [DevRow],
     row_by_node: Map<CloseNode, u64>,
     summaries: Map<CloseNode, UnitSummary>,
-) -> bool {
+) -> bool fails { blood_core.ReadFault } {
     let impure_mask = UNIT_FLAG_PROCESS | UNIT_FLAG_RUN_DEPENDENT | UNIT_FLAG_CCALL
     let .Some(start_row) = row_by_node.get_cloned(start) else { return false }
-    let identity = audited_sync_boundary_ops(display_name(units[start_row].name)) is .Some(.Identity)
+    let ops = audited_sync_boundary_ops(display_name(units[start_row].name))
+    let identity = ops is .Some(.Identity)
+    let scope_read = ops is .Some(.Scope)
     let seen = Set.new<CloseNode>()
     let queue: Vec<CloseNode> = [start]
     let _ = seen.insert(start)
@@ -3098,6 +3174,7 @@ priv fn sync_subcone_ok(
             if (s.flags.bits & impure_mask) != 0u8
                 && row.name.ns != "std.sync"
                 && row.name.ns != "std.rt"
+                && !(scope_read && row.name.ns == "std.tasks")
             {
                 return false
             }
@@ -3111,6 +3188,13 @@ priv fn sync_subcone_ok(
                 .Runtime { .. } => return false
             }
             let .Some(ns) = summaries.get_view(nxt) else { return false }
+            if scope_read {
+                let .Some(pi) = row_by_node.get_cloned(cur) else { return false }
+                let .Some(ci) = row_by_node.get_cloned(nxt) else { return false }
+                let p = units[pi].name
+                let parent = blood.declared_join(p.ns, blood.ingest.vis_label(p.label))
+                if !scope_reader_ok(mut ctx, units[ci], parent, ns.consts.view_of())? { return false }
+            }
             if identity && ns.id != (if cur == start { IDENTITY_COUNTER } else { IDENTITY_ROOT }) {
                 return false
             }
@@ -3136,7 +3220,7 @@ priv fn sync_boundary_candidates(
     let bad = UNIT_FLAG_CCALL | UNIT_FLAG_RUN_DEPENDENT
     let cands: Vec<CloseNode> = []
     for row in units {
-        if row.process || row.name.pkg != "std" || row.name.ns != "std.sync" { continue }
+        if row.process || row.name.pkg != "std" || (row.name.ns != "std.sync" && row.name.ns != "std.rt") { continue }
         if blood.ingest.vis_is_private(row.name.label) { continue }
         if !(audited_sync_boundary_ops(display_name(row.name)) is .Some(_)) { continue }
         let node = close_node(row.key)
@@ -3151,9 +3235,10 @@ priv fn sync_boundary_candidates(
 }
 
 /// Verifies `cands` against `summaries` once the caller has confirmed `PackageTrust.Std`.
-priv fn verify_sync_boundaries(
+priv fn verify_sync_boundaries<R: blood_core.Reads>(
+    mut ctx: R,
     cands: [CloseNode], units: [DevRow], summaries: Map<CloseNode, UnitSummary>,
-) -> ConeBoundaries {
+) -> ConeBoundaries fails { blood_core.ReadFault } {
     if cands.len() == 0 { return ConeBoundaries {} }
     let row_by_node = Map.with_capacity<CloseNode, u64>(units.len())
     for i in 0..units.len() {
@@ -3161,7 +3246,7 @@ priv fn verify_sync_boundaries(
     }
     let sync_nodes = Set.new<CloseNode>()
     for node in cands {
-        if sync_subcone_ok(node, units, row_by_node, summaries) {
+        if sync_subcone_ok(mut ctx, node, units, row_by_node, summaries)? {
             let _ = sync_nodes.insert(node)
         }
     }
@@ -3175,7 +3260,7 @@ priv fn close_cone_boundaries<R: blood_core.Reads>(
 ) -> ConeBoundaries fails { blood_core.ReadFault } {
     let cands = sync_boundary_candidates(units, summaries)
     if cands.is_empty() || !std_pkg_trusted(mut ctx)? { return ConeBoundaries {} }
-    verify_sync_boundaries(cands.view_of(), units, summaries)
+    verify_sync_boundaries(mut ctx, cands.view_of(), units, summaries)?
 }
 
 priv struct CohortGroupExtras {

@@ -1,0 +1,72 @@
+/// Exercise both engines and the actual std cancellation chain through the verdict cache.
+namespace blood.drive
+
+priv const SCOPE_CANCEL_SUITE: str = """
+namespace app
+
+priv fn cancelled() -> bool { std.tasks.scope_cancelled() }
+
+test "outside" { assert !cancelled() }
+test "host" { assert !cancelled() && std.sync.next_unique_id() != std.sync.next_unique_id() }
+
+priv fn check_scope() needs { std.tasks.Tasks } {
+    scope {
+        assert !cancelled()
+        std.tasks.scope_token().cancel()
+        assert cancelled()
+    }
+    assert !cancelled()
+}
+
+test "live" { provide { std.tasks.Tasks.Live } { check_scope() } }
+test "deterministic" { provide { std.tasks.Tasks.Deterministic } { check_scope() } }
+"""
+
+test "only a scope cancellation query outside a task scope reuses its verdict" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved = bp_save_env(["BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved) }
+        bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-scope-cancel")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        drive_copy_std(root)?
+        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"app\"] }\n")
+        b2b_put(root, "app/package.blood", "Package { name: \"app\" }\n")
+        b2b_put(root, "app/suite_tests.blood", SCOPE_CANCEL_SUITE)
+        let disk = blood.drive_core.system_disk()
+        let req = TestRequest { targets: ["app"] }
+        let cold = ffi_run(mut disk, "$dir/db", root, req)?
+        assert cold.ok && cold.executed == 4 && cold.cached == 0
+        let warm = ffi_run(mut disk, "$dir/db", root, req)?
+        assert warm.ok && warm.executed == 3 && warm.cached == 1
+        for c in warm.choices {
+            if c.name == "app.outside" {
+                assert c.cached && c.tier is .Some(.TargetPure) && c.engine_bound
+            } else {
+                assert !c.cached && c.tier is .Some(.HostEffectful)
+            }
+        }
+        let vm = TestRequest { targets: ["app"], filter: ["outside"], engine: .Vm }
+        let ran = ffi_run(mut disk, "$dir/db", root, vm)?
+        assert ran.ok && ran.executed == 1 && ran.cached == 0
+
+        // A changed guard, a host read behind the guard, an unrelated TLS word and a token
+        // setter all invalidate the proof even if the answer is still false in this test.
+        let path = "std/tasks.blood"
+        let source = std.sys.Fs.read_text("$root/$path")?
+        let one = TestRequest { targets: ["app"], filter: ["outside"] }
+        for (old, replacement) in [
+            ("steps() != 0u64 { return std.rt.CANCEL_SCOPE_NONE", "steps() != 17u64 { return std.rt.CANCEL_SCOPE_NONE"),
+            ("let tok = current_cancel_token()", "let _ = std.sync.next_unique_id(); let tok = current_cancel_token()"),
+            ("task_tls_read(std.rt.TLS_CANCEL_HUB)", "task_tls_read(std.rt.TLS_MASK_DEPTH)"),
+            ("let tok = current_cancel_token()", "let tok = std.rt.exchange_scope(.None)"),
+        ] {
+            let edited = source.replace(old, replacement)
+            assert edited != source
+            b2b_put(root, path, edited)
+            let changed = ffi_run(mut disk, "$dir/db", root, one)?
+            assert changed.ok && changed.executed == 1 && changed.choices[0].tier is .Some(.HostEffectful)
+        }
+    }
+}
