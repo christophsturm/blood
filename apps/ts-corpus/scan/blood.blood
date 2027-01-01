@@ -1,0 +1,186 @@
+/// The external scanner of `tree-sitter-blood`, after its `src/scanner.c`. It keeps no state.
+namespace ts_corpus
+
+priv const BL_STRING_CONTENT: u64 = 0
+priv const BL_RAW_STRING: u64 = 1
+priv const BL_NO_NL_LBRACKET: u64 = 2
+priv const BL_NO_NL_LPAREN: u64 = 3
+priv const BL_MEMBER_DOT: u64 = 4
+priv const BL_APPLIED_VALUE_END: u64 = 5
+priv const BL_LEADING_BRACE: u64 = 6
+priv const BL_LEADING_PIPE: u64 = 7
+priv const BL_NO_POSTFIX_OPEN: u64 = 8
+priv const BL_NO_DETACHED_DOT: u64 = 9
+priv const BL_NO_MEMBER_DOT: u64 = 10
+priv const BL_ERROR_SENTINEL: u64 = 11
+
+@inline
+priv fn bl_newline(c: u32) -> bool {
+    c == '\n' || c == '\r'
+}
+
+@inline
+priv fn bl_hspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == 11 || c == 12 || c == 0xFEFF || c == 0x2060 || c == 0x200B
+}
+
+@inline
+priv fn bl_string_stop(c: u32) -> bool {
+    c == '"' || c == '\\' || c == '$'
+}
+
+/// The first code point past whitespace and line comments, 0 at the end. Leaves the token's end
+/// where it was.
+priv fn bl_peek_token_char(mut lex: tree_sitter.ExtLexer, src: [u8]) -> u32 {
+    while !eof(lex) {
+        if bl_hspace(la(lex)) || bl_newline(la(lex)) {
+            adv(mut lex, src)
+        } else if la(lex) == '/' {
+            adv(mut lex, src)
+            if eof(lex) || la(lex) != '/' {
+                return '/'
+            }
+            while !eof(lex) && !bl_newline(la(lex)) {
+                adv(mut lex, src)
+            }
+        } else {
+            return la(lex)
+        }
+    }
+    0
+}
+
+priv fn blood_scan(mut _state: Vec<u8>, mut lex: tree_sitter.ExtLexer, src: [u8], valid: [u8]) -> bool {
+    if valid.len() <= BL_ERROR_SENTINEL || valid[BL_ERROR_SENTINEL] != 0 {
+        return false
+    }
+    if valid[BL_STRING_CONTENT] != 0 {
+        if eof(lex) || bl_string_stop(la(lex)) {
+            return false
+        }
+        adv(mut lex, src)
+        while !eof(lex) && !bl_string_stop(la(lex)) {
+            adv(mut lex, src)
+        }
+        mark(mut lex)
+        return found(mut lex, BL_STRING_CONTENT)
+    }
+    if valid[BL_RAW_STRING] == 0 && valid[BL_NO_NL_LBRACKET] == 0 && valid[BL_NO_NL_LPAREN] == 0
+        && valid[BL_MEMBER_DOT] == 0 && valid[BL_APPLIED_VALUE_END] == 0 && valid[BL_LEADING_BRACE] == 0
+        && valid[BL_LEADING_PIPE] == 0
+    {
+        return false
+    }
+    // An applied value ends before any whitespace or comment.
+    if valid[BL_APPLIED_VALUE_END] != 0 {
+        mark(mut lex)
+    }
+    let saw_newline = false
+    let saw_hspace = false
+    while !eof(lex) {
+        if bl_newline(la(lex)) {
+            saw_newline = true
+            skip(mut lex, src)
+        } else if bl_hspace(la(lex)) {
+            saw_hspace = true
+            skip(mut lex, src)
+        } else {
+            break
+        }
+    }
+    if valid[BL_APPLIED_VALUE_END] != 0 {
+        let c = la(lex)
+        if saw_newline || eof(lex) || c == ')' || c == ']' || c == '}' || c == ',' || c == ';' {
+            return found(mut lex, BL_APPLIED_VALUE_END)
+        }
+        if c == '/' {
+            adv(mut lex, src)
+            let _ = found(mut lex, BL_APPLIED_VALUE_END)
+            return la(lex) == '/'
+        }
+    }
+    if eof(lex) {
+        return false
+    }
+    if valid[BL_LEADING_BRACE] != 0 && saw_newline && la(lex) == '{' {
+        adv(mut lex, src)
+        mark(mut lex)
+        return found(mut lex, BL_LEADING_BRACE)
+    }
+    if valid[BL_LEADING_PIPE] != 0 && saw_newline && la(lex) == '|' {
+        adv(mut lex, src)
+        mark(mut lex)
+        // A line starting with `|mask` may continue an expression: split only before a
+        // parameter list, and leave the parameter itself to the grammar.
+        let c = la(lex)
+        if bl_hspace(c) || c == '|' {
+            return false
+        }
+        while (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '#' || bl_hspace(c) {
+            adv(mut lex, src)
+            c = la(lex)
+        }
+        let _ = found(mut lex, BL_LEADING_PIPE)
+        return c == ':' || c == '|' || c == ','
+    }
+    if valid[BL_RAW_STRING] != 0 && la(lex) == 'r' {
+        adv(mut lex, src)
+        let hashes: u32 = 0
+        while !eof(lex) && la(lex) == '#' {
+            if hashes == std.u32.MAX {
+                return false
+            }
+            hashes += 1
+            adv(mut lex, src)
+        }
+        if eof(lex) || la(lex) != '"' {
+            return false
+        }
+        adv(mut lex, src)
+        while !eof(lex) {
+            if la(lex) != '"' {
+                adv(mut lex, src)
+                continue
+            }
+            adv(mut lex, src)
+            let k: u32 = 0
+            while k < hashes && !eof(lex) && la(lex) == '#' {
+                k += 1
+                adv(mut lex, src)
+            }
+            if k == hashes {
+                mark(mut lex)
+                return found(mut lex, BL_RAW_STRING)
+            }
+        }
+        return false
+    }
+    if valid[BL_NO_NL_LBRACKET] != 0 && valid[BL_NO_POSTFIX_OPEN] == 0 && !saw_newline && la(lex) == '[' {
+        adv(mut lex, src)
+        mark(mut lex)
+        return found(mut lex, BL_NO_NL_LBRACKET)
+    }
+    if valid[BL_NO_NL_LPAREN] != 0 && valid[BL_NO_POSTFIX_OPEN] == 0 && !saw_newline && la(lex) == '(' {
+        adv(mut lex, src)
+        mark(mut lex)
+        return found(mut lex, BL_NO_NL_LPAREN)
+    }
+    if valid[BL_MEMBER_DOT] != 0 && valid[BL_NO_MEMBER_DOT] == 0
+        && !(valid[BL_NO_DETACHED_DOT] != 0 && !saw_newline && saw_hspace)
+        && la(lex) == '.'
+    {
+        adv(mut lex, src)
+        mark(mut lex)
+        if !eof(lex) && la(lex) == '.' {
+            return false
+        }
+        if saw_newline {
+            let c = bl_peek_token_char(mut lex, src)
+            if (c >= 'A' && c <= 'Z') || c == '{' {
+                return false
+            }
+        }
+        return found(mut lex, BL_MEMBER_DOT)
+    }
+    false
+}

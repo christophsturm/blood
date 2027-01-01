@@ -1,0 +1,313 @@
+/// Entry point: builds a grammar's table from its generated `src/parser.c`, then either prints
+/// one file's tree or runs every case under `test/corpus` and reports which trees differ.
+namespace ts_corpus
+
+/// Runs a Tree-sitter grammar's corpus through pkg/tree_sitter.
+@derive(cli.Command)
+priv struct Options {
+    @cli.Command(default: "", value_name: "DIR", help: "Grammar directory holding src/parser.c and test/corpus")
+    priv grammar: str,
+    @cli.Command(default: "", value_name: "FILE", help: "Print this file's tree as one S-expression instead of running the corpus")
+    priv parse: str,
+    @cli.Command(default: "", value_name: "DIR", help: "Corpus directory, when it is not the grammar's test/corpus")
+    priv corpus: str,
+    @cli.Command(default: "", value_name: "FILE", help: "Also write the grammar's .bstb table here")
+    priv bstb: str,
+    @cli.Command(default: "", value_name: "SUBSTR", help: "Run only corpus cases whose name contains SUBSTR")
+    priv filter: str,
+    @cli.Command(help: "Print the expected and actual tree of every failing case")
+    priv show: bool,
+}
+
+priv struct Problem {
+    priv message: str,
+}
+
+@derive(Copy)
+priv struct Tally {
+    priv passed: u64,
+    priv failed: u64,
+    priv skipped: u64,
+}
+
+@inline
+priv fn line_end(src: [u8], p: u64) -> u64 {
+    let e = p
+    while e < src.len() && src[e] != '\n' {
+        e += 1
+    }
+    e
+}
+
+/// Whether the line at `p` is a rule of three or more `ch`, as the corpus format's `===` and
+/// `---` lines are.
+priv fn is_rule(src: [u8], p: u64, ch: u8) -> bool {
+    let e = line_end(src, p)
+    let n: u64 = 0
+    let i = p
+    while i < e && src[i] == ch {
+        n += 1
+        i += 1
+    }
+    while i < e && (src[i] == '\r' || src[i] == ' ') {
+        i += 1
+    }
+    n >= 3 && i == e
+}
+
+@inline
+priv fn next_line(src: [u8], p: u64) -> u64 {
+    let e = line_end(src, p)
+    if e < src.len() { e + 1 } else { e }
+}
+
+/// A tree as the corpus compares it: comments dropped, runs of whitespace one space, and no
+/// space before a closing parenthesis.
+priv fn normal_sexp(src: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0
+    let gap = false
+    while i < src.len() {
+        let b = src[i]
+        if b == ';' {
+            i = line_end(src, i)
+            continue
+        }
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' {
+            gap = true
+            i += 1
+            continue
+        }
+        if gap && out.len() > 0 && b != ')' {
+            out.push(' ')
+        }
+        gap = false
+        out.push(b)
+        i += 1
+    }
+    out
+}
+
+priv fn contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if hay.len() < needle.len() {
+        return false
+    }
+    for i in 0..hay.len() - needle.len() + 1 {
+        if hay[i..i + needle.len()].eq(needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn tree_text(mut p: tree_sitter.Parser, lang: tree_sitter.Language, src: [u8]) -> Vec<u8> {
+    let tree = tree_sitter.parse_fresh(mut p, lang, src)
+    let out = std.bytes.Bytes.with_capacity(src.len() * 2 + 64)
+    tree_sitter.write_sexp(tree, lang, mut out)
+    out.into_vec()
+}
+
+priv fn text_of(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? "<not UTF-8>"
+}
+
+/// Runs every case of one corpus file.
+priv fn run_file(
+    mut p: tree_sitter.Parser,
+    lang: tree_sitter.Language,
+    path: str,
+    src: [u8],
+    opts: Options,
+    mut tally: Tally,
+) needs { std.sys.Stdio } {
+    let filter = std.bytes.of_str(opts.filter)
+    let pos: u64 = 0
+    while pos < src.len() {
+        if !is_rule(src, pos, '=') {
+            pos = next_line(src, pos)
+            continue
+        }
+        // Header: a rule, the case's name and its `:attribute` lines, a rule.
+        let name_start = next_line(src, pos)
+        let h = name_start
+        let skip = false
+        let wants_error = false
+        let name_end = line_end(src, name_start)
+        while h < src.len() && !is_rule(src, h, '=') {
+            let e = line_end(src, h)
+            let line = src[h..e]
+            if line.len() > 0 && line[0] == ':' {
+                if contains(line, b":skip") || contains(line, b":cst") {
+                    skip = true
+                }
+                if contains(line, b":error") {
+                    wants_error = true
+                }
+                // `:language(name)` keeps a case to one grammar of a shared corpus.
+                if line.len() > 11 && line[0..10].eq(b":language(") {
+                    let close = 10u64
+                    while close < line.len() && line[close] != ')' {
+                        close += 1
+                    }
+                    if !tree_sitter.lang_name_eq(lang, text_of(line[10..close])) {
+                        skip = true
+                    }
+                }
+            }
+            h = next_line(src, h)
+        }
+        let body = next_line(src, h)
+        // The case runs to the next header; its last `---` rule parts source from tree.
+        let end = body
+        let divider = src.len()
+        let found = false
+        while end < src.len() && !is_rule(src, end, '=') {
+            if is_rule(src, end, '-') {
+                divider = end
+                found = true
+            }
+            end = next_line(src, end)
+        }
+        pos = end
+        let name = src[name_start..name_end]
+        if !found || !contains(name, filter.view_of()) {
+            continue
+        }
+        if skip {
+            tally.skipped += 1
+            continue
+        }
+        let input_end = if divider > body { divider - 1 } else { body }
+        let input = src[body..input_end]
+        let expected = normal_sexp(src[next_line(src, divider)..end])
+        let actual = normal_sexp(tree_text(mut p, lang, input).view_of())
+        if !has_fields(expected.view_of()) {
+            actual = without_fields(actual.view_of())
+        }
+        let has_error = contains(actual.view_of(), b"(ERROR") || contains(actual.view_of(), b"(MISSING") || contains(actual.view_of(), b"(UNEXPECTED")
+        let ok = if wants_error { has_error } else { actual.view_of().eq(expected.view_of()) }
+        if ok {
+            tally.passed += 1
+            continue
+        }
+        tally.failed += 1
+        say("FAIL ${path}: ${text_of(name)}")
+        if opts.show {
+            say("  expected: ${text_of(expected.view_of())}")
+            say("  actual:   ${text_of(actual.view_of())}")
+        }
+    }
+}
+
+/// Every file under `dir`, in name order, directories walked depth first.
+priv fn corpus_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        names.push(e.name.clone())
+    }
+    names.sort()
+    for name in names {
+        let path = "${dir}/${name}"
+        let st = std.sys.Fs.stat(path)?
+        if st.kind == std.sys.FileKind.Dir {
+            corpus_files(path, mut out)?
+        } else if name.ends_with(".txt") {
+            out.push(path)
+        }
+    }
+}
+
+priv fn run(opts: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    if opts.grammar.is_empty() {
+        fail Problem { message: "--grammar DIR is required" }
+    }
+    let c_src = std.sys.Fs.read("${opts.grammar}/src/parser.c")?
+    let table = try {
+        tree_sitter.bstb_from_parser_c(c_src.view_of())?
+    } catch {
+        tree_sitter.BadParserC { msg, at } => fail Problem { message: "src/parser.c at byte ${at}: ${msg}" },
+    }
+    if !opts.bstb.is_empty() {
+        std.sys.Fs.write(opts.bstb, table.view_of().to_vec())?
+    }
+    let lang = try {
+        tree_sitter.load_language(table.view_of())?
+    } catch {
+        tree_sitter.BadTable { msg } => fail Problem { message: "the table built from src/parser.c does not load: ${msg}" },
+    }
+    let p = tree_sitter.parser_new()
+    if !tree_sitter.parser_set_scanner(mut p, lang) {
+        let scan = scanner_for(lang) ?? fail Problem { message: "the grammar has an external scanner this tool has no port of" }
+        tree_sitter.parser_set_custom_scanner(mut p, scan)
+    }
+    if !opts.parse.is_empty() {
+        let src = std.sys.Fs.read(opts.parse)?
+        let text = tree_text(mut p, lang, src.view_of())
+        say(text_of(text.view_of()))
+        return 0
+    }
+    let files: Vec<str> = []
+    let corpus = if opts.corpus.is_empty() { "${opts.grammar}/test/corpus" } else { opts.corpus.clone() }
+    corpus_files(corpus, mut files)?
+    let tally = Tally { passed: 0, failed: 0, skipped: 0 }
+    for path in files {
+        let src = std.sys.Fs.read(path)?
+        run_file(mut p, lang, path, src.view_of(), opts, mut tally)
+    }
+    say("${tally.passed} passed, ${tally.failed} failed, ${tally.skipped} skipped")
+    if tally.failed > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        cli.run_as<Options>("ts-corpus", "", |opts: Options| -> u8 {
+            try {
+                run(opts)?
+            } catch {
+                Problem { message } => { std.sys.Stdio.eprintln("ts-corpus: ${message}"); 2u8 }
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("ts-corpus: ${path}: ${kind}"); 2u8 }
+            }
+        })
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str("${line}\n")
+    std.sys.Stdio.write_out(bytes.view_of()) ?? ()
+}
+
+/// Whether a normal tree names fields: a word ending in `:` before a node.
+priv fn has_fields(sexp: [u8]) -> bool {
+    for i in 1..sexp.len() {
+        if sexp[i] == ' ' && sexp[i - 1] == ':' {
+            return true
+        }
+    }
+    false
+}
+
+/// A normal tree with its `field:` words dropped, as a corpus case that names none compares it.
+priv fn without_fields(sexp: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(sexp.len())
+    let i: u64 = 0
+    while i < sexp.len() {
+        let e = i
+        while e < sexp.len() && sexp[e] != ' ' {
+            e += 1
+        }
+        if e > i && e < sexp.len() && sexp[e - 1] == ':' && sexp[i] != '\'' && sexp[i] != '"' {
+            i = e + 1
+            continue
+        }
+        for k in i..e { out.push(sexp[k]) }
+        if e < sexp.len() {
+            out.push(' ')
+        }
+        i = e + 1
+    }
+    out
+}
