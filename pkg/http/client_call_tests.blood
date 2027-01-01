@@ -146,6 +146,25 @@ test "Call.Loopback routes typed JSON, With headers, HEAD, cookies, 204, 404/405
     }
 }
 
+test "a nested Loopback cannot read or close the outer provider's matching slot" {
+    provide { CallTestApp, Call.Loopback } {
+        let req = ClientRequest.get("http://local.test/items/7")
+        let (_, _, outer) = Call.open(req)?.into_parts()
+        defer Call.close_body_quiet(move outer)
+        provide { Call.Loopback } {
+            let (_, _, inner) = Call.open(req)?.into_parts()
+            defer Call.close_body_quiet(move inner)
+            assert outer.slot == inner.slot && outer.gen == inner.gen
+            assert outer.issuer != inner.issuer
+            assert (try Call.read_body(mut outer, 1)) is .Err(.Request { kind: .BodyRead, .. })
+            let foreign = BodyHandle { issuer: outer.issuer, slot: outer.slot, gen: outer.gen }
+            assert (try Call.close_body(move foreign)) is .Err(.Request { kind: .BodyRead, .. })
+            assert Call.read_body(mut inner, 1)?.data.view_of() == b"{"
+        }
+        assert Call.read_body(mut outer, 1)?.data.view_of() == b"{"
+    }
+}
+
 test "Call.Loopback supports chunked open/read_body, max_response_bytes, invalid URLs, and route conflicts" {
     provide { CallTestApp, http.Call.Loopback } {
         let opened: OpenedResponse = Call.open(ClientRequest.get("http://local.test/items/7"))?

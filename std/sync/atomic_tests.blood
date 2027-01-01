@@ -4,6 +4,31 @@ namespace std.sync;
 /// `k` threads, or the pool's width when it has fewer: every job of a wave this wide runs at once.
 priv fn pool_n(k: u64) -> u64 { let w = std.rt.pool_width(); if w < k { w } else { k } }
 
+test "Identity copies keep their issuer across subsequent draws" {
+    let tokens: Vec<Identity> = []
+    for _ in 0..32 {
+        let token = Identity.fresh()
+        assert !tokens.contains(token)
+        tokens.push(token)
+        assert tokens.contains(token)
+    }
+}
+
+test "Identity and next_unique_id share one nonzero sequence across workers" {
+    provide { std.tasks.Tasks.Live } {
+        scope {
+            let first = next_unique_id()
+            let child = fork { Identity.fresh() }
+            let parent = Identity.fresh()
+            let other = child.join_ok()
+            let last = next_unique_id()
+            assert first < parent.id() && parent.id() < last
+            assert first < other.id() && other.id() < last
+            assert parent != other && parent.id() != other.id()
+        }
+    }
+}
+
 test "Atomic<u8>: load, store, swap, CAS, RMW, wraparound, and fence (pure VM)" {
     let a = Atomic.new<u8>(10u8)
     assert a.load(Ordering.Acquire) == 10u8

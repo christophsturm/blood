@@ -43,6 +43,7 @@ test "concurrency and runtime handle origins match blood.origin.v1 derivation" {
     assert STD_SYNC_MUTEX_ORIGIN == derived_origin("std.sync", "Mutex")
     assert STD_SYNC_ATOMIC_ORIGIN == derived_origin("std.sync", "Atomic")
     assert STD_SYNC_SHARED_ORIGIN == derived_origin("std.sync", "Shared")
+    assert STD_SYNC_IDENTITY_ORIGIN == derived_origin("std.sync", "Identity")
     assert STD_SYNC_CHANNEL_ORIGIN == derived_origin("std.sync", "Channel")
     assert STD_SYNC_SINK_ORIGIN == derived_origin("std.sync", "Sink")
     assert STD_SYNC_RECEIVER_ORIGIN == derived_origin("std.sync", "Receiver")

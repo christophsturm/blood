@@ -69,19 +69,20 @@ priv fn sis_fn(
     f
 }
 
-test "AUDITED_SYNC_BOUNDARY_STD labels exist as non-intrinsic fns in std/sync/shared.blood" {
+test "AUDITED_SYNC_BOUNDARY_STD labels exist as non-intrinsic fns in std.sync" {
     let found = Set.new<str>()
     provide { std.sys.SystemFs } {
-        let rel = "std/sync/shared.blood"
-        let path = for prefix in ["", "../", "../../"] {
-            let cand = "$prefix$rel"
-            if std.sys.Fs.exists(cand) ?? false { break cand }
-        } else { rel }
-        let tree = blood.parse(std.sys.Fs.read_text(path)?)?
-        for item in tree.items {
-            if item.intrinsic is .Some(_) { continue }
-            if item.kind is .Fn { .. } {
-                let _ = found.insert(blood.declared_full(item, item.ns, item.name))
+        for rel in ["std/sync/shared.blood", "std/sync/atomic.blood"] {
+            let path = for prefix in ["", "../", "../../"] {
+                let cand = "$prefix$rel"
+                if std.sys.Fs.exists(cand) ?? false { break cand }
+            } else { rel }
+            let tree = blood.parse(std.sys.Fs.read_text(path)?)?
+            for item in tree.items {
+                if item.intrinsic is .Some(_) { continue }
+                if item.kind is .Fn { .. } {
+                    let _ = found.insert(blood.declared_full(item, item.ns, item.name))
+                }
             }
         }
     }
@@ -135,6 +136,8 @@ test "stage_inst stamps AUDITED_SYNC_BOUNDARY_STD only for trusted std and exact
 
     // Out-of-profile nondet ops and `.Interrupt` fail closed to PROCESS without ENGINE_BOUND.
     let rejected: Vec<(str, Vec<compiler.BirOp>)> = [
+        ("Identity.fresh", [unit_ok.clone()]),
+        ("Identity.fresh", [load.clone(), unit_ok.clone()]),
         ("Shared.new_mutex", [load.clone(), unit_ok.clone()]),
         ("Shared.release_mutex", [load.clone(), unit_ok.clone()]),
         ("shared_mutex_enter", [store.clone(), unit_ok.clone()]),
@@ -168,6 +171,27 @@ test "stage_inst stamps AUDITED_SYNC_BOUNDARY_STD only for trusted std and exact
     let needs_fn = sis_fn([0u32], [], [unit_ok])
     needs_fn.needs = [0u32]
     assert !inst_sync_boundary_ops_ok(.Deterministic, needs_fn)
+}
+
+test "an identity is sealed even for code in std that can read its private field" {
+    let (unit, env) = sis_sealed_unit_and_env()
+    env.sigs[0].node = .Struct {
+        origin: blood.STD_SYNC_IDENTITY_ORIGIN,
+        ownership: .Copy,
+        fields: [blood.SigField { name: "raw", ty: blood.Ordinal.of(0), has_default: false, private: true }],
+    }
+    env.sigs[0].types.nodes = [.Int { signed: false, bits: 64 }]
+    assert inst_identity_type(2, unit, env)
+    assert !inst_identity_type(3, unit, env)
+    let f = sis_fn([1], [2], [.LoadPlace {
+        dst: 0, place: compiler.BirPlace { root: 0, projections: [.Field { field_idx: 0, field_ty: 1 }] },
+    }])
+    assert inst_touches_sealed_repr(f, unit, env)
+    assert !inst_identity_eq(f, unit, env)
+    let opaque = sis_fn([2], [2], [.LoadPlace { dst: 0, place: compiler.BirPlace { root: 0, projections: [] } }])
+    assert !inst_touches_sealed_repr(opaque, unit, env)
+    env.sigs[0].types.nodes = [.Bool]
+    assert !inst_identity_type(2, unit, env)
 }
 
 test "inst_touches_sealed_repr flags Shared repr access and allows opaque handle moves" {

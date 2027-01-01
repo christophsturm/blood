@@ -1680,13 +1680,14 @@ priv fn inst_engine_bound_ops_ok(ops: EngineBoundOps, f: compiler.BirFunction) -
 // compat: expires: 2027-01-28 (#8953, #3015) delete once std engine-bound marker lands
 priv fn inst_sync_boundary_ops_ok(ops: SyncBoundaryOps, f: compiler.BirFunction) -> bool {
     if f.export_name is .Some(_) || f.needs.len() != 0 { return false }
+    if ops is .Identity { return inst_identity_draw(f) }
     for block in f.blocks {
         if block.term is .Interrupt { return false }
         for inst in block.insts {
             if inst.op is .CCall | .CallFn | .MakeFn | .MakeStackFn { return false }
             if !inst_bir_op_nondet(inst.op) { continue }
             let ok = match ops {
-                .Deterministic => false
+                .Deterministic | .Identity => false
                 .CellStore => inst.op is .CellStore
                 .Enter => inst.op is .CellLoad | .AtomicAddr
                 .Leave => inst.op is .CellLoad | .CellStore
@@ -1697,8 +1698,69 @@ priv fn inst_sync_boundary_ops_ok(ops: SyncBoundaryOps, f: compiler.BirFunction)
     true
 }
 
-/// Indices in `unit.refs` naming `std.sync.Shared` (`STD_SYNC_SHARED_ORIGIN`). `Shared<T>` is
-/// generic, so every reference is a `UnitRef.Slot` (never a non-generic `UnitRef.Member`).
+/// The constructor may retry a zero draw, but cannot transform, publish or otherwise test the
+/// number. Close checks that both calls resolve to the same trusted counter.
+priv fn inst_identity_draw(f: compiler.BirFunction) -> bool {
+    if !f.params.is_empty() || f.fails is .Some || f.budget is .Some || !f.wired.is_empty() { return false }
+    let draws: u64 = 0
+    let comparisons: u64 = 0
+    let wraps: u64 = 0
+    for block in f.blocks {
+        if !(block.term is .Branch | .Jump | .Return) { return false }
+        for inst in block.insts {
+            match inst.op {
+                .Call { args, .. } if args.is_empty() => draws += 1
+                .Const { value: .Scalar { scalar: .U64, bits: 0 }, .. } => ()
+                .Binary { op: .Eq, .. } => comparisons += 1
+                .LoadPlace { place, .. } | .StorePlace { place, .. } if place.projections.is_empty() => ()
+                .TakeSlot => ()
+                .MakeStruct { fields, .. } if fields.len() == 1 => wraps += 1
+                _ => return false
+            }
+        }
+    }
+    draws == 2 && comparisons == 1 && wraps == 1
+}
+
+/// Only a single private u64 in the standard nominal can carry an opaque identity.
+priv fn inst_identity_type(ty: u32, unit: blood.Unit, env: blood.Sigs) -> bool {
+    if ty.to_u64() >= unit.types.len() { return false }
+    let .Struct { def } = unit.types[ty.to_u64()] else { return false }
+    if def.to_u64() >= unit.refs.len() { return false }
+    let .Slot { slot, type_args, evidence } = unit.refs[def.to_u64()] else { return false }
+    if !type_args.is_empty() || !evidence.is_empty() { return false }
+    let .Some(row) = blood.row_at(env, slot) else { return false }
+    if row.to_u64() >= env.sig_count() { return false }
+    let sig = env.sig_view(row.to_u64())
+    let .Struct { origin, fields, ownership: .Copy, repr: .Default, interior_mut: false, .. } = sig.node else { return false }
+    if origin != blood.STD_SYNC_IDENTITY_ORIGIN || !sig.generics.is_empty()
+        || fields.len() != 1 || !fields[0].private || fields[0].has_default { return false }
+    let field = blood.Ordinal.index(fields[0].ty)
+    field < sig.types.nodes.len() && sig.types.nodes[field] is .Int { signed: false, bits: 64 }
+}
+
+/// Permit exactly the two field loads returned as a single equality. An ordering, comparison
+/// with a literal, or a call that receives the counter value would observe allocation order.
+priv fn inst_identity_eq(f: compiler.BirFunction, unit: blood.Unit, env: blood.Sigs) -> bool {
+    if f.params.len() != 2 || f.blocks.len() != 1 || f.blocks[0].insts.len() != 3
+        || f.return_type.to_u64() >= unit.types.len() || !(unit.types[f.return_type.to_u64()] is .Bool)
+        || f.export_name is .Some || f.fails is .Some || !f.needs.is_empty() { return false }
+    let block = f.blocks[0]
+    let .Return { value, .. } = block.term else { return false }
+    let .Binary { op: .Eq, dst, lhs, rhs, .. } = block.insts[2].op else { return false }
+    if dst != value { return false }
+    for i in 0..2 {
+        let param = f.params[i]
+        if !(param.convention is .Read) || !inst_identity_type(param.ty, unit, env) { return false }
+        let .LoadPlace { place, dst: load } = block.insts[i].op else { return false }
+        if place.root != param.slot || place.projections.len() != 1
+            || !(place.projections[0] is .Field { field_idx: 0, .. })
+            || load != (if i == 0 { lhs } else { rhs }) { return false }
+    }
+    true
+}
+
+/// The generic Shared and the non-recursive Identity are referenced through dependency slots.
 priv fn inst_sealed_repr_defs(unit: blood.Unit, env: blood.Sigs) -> Vec<u32> {
     let out: Vec<u32> = []
     for i in 0..unit.refs.len() {
@@ -1707,7 +1769,7 @@ priv fn inst_sealed_repr_defs(unit: blood.Unit, env: blood.Sigs) -> Vec<u32> {
         let ru = srow.to_u64()
         if ru >= env.sig_count() { continue }
         if env.sig_view(ru).node is .Struct { origin, .. }
-            && origin == blood.STD_SYNC_SHARED_ORIGIN
+            && (origin == blood.STD_SYNC_SHARED_ORIGIN || origin == blood.STD_SYNC_IDENTITY_ORIGIN)
         {
             out.push(i.to_u32())
         }
@@ -1760,7 +1822,7 @@ priv fn inst_place_touches_sealed(
     false
 }
 
-/// Whether `f` constructs, casts, or projects a field of `std.sync.Shared` (including
+/// Whether `f` constructs, casts, or projects a field of `std.sync.Shared` or `std.sync.Identity` (including
 /// `@intrinsic("atomic_into_inner")`, which lowers to `ExtractField`). Keeps raw-pointer leaks
 /// such as `shared_ptr_of`, `shared_raw_ptr`, `shared_mutex_raw_ptr`, `shared_alias_raw`, and
 /// `shared_unwrap_ptr` marked `UNIT_FLAG_PROCESS` while allowing opaque handle passes and moves.
@@ -2015,6 +2077,7 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
         if !pre_process && probe.unit.forwarded_caps == 0 && (flags & UNIT_FLAG_CCALL) == 0
             && FrontReads.pkg_meta(mut ctx, "std")? is .Some(meta) && meta.trust is .Std
             && inst_sync_boundary_ops_ok(sb_ops, decoded_fn)
+            && (!(sb_ops is .Identity) || inst_identity_type(decoded_fn.return_type, probe.unit, env))
         {
             flags = (flags & (255u8 ^ UNIT_FLAG_RUN_DEPENDENT)) | SYNC_BOUNDARY_FLAGS
         } else {
@@ -2022,6 +2085,9 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
         }
     } else if (flags & UNIT_FLAG_PROCESS) == 0
         && inst_touches_sealed_repr(decoded_fn, probe.unit, env)
+        && !(source_is_std && !is_lifted && source_id == id && row.sig.node is .Impl
+            && name.ns == "std.sync" && std_pkg_trusted(mut ctx)?
+            && inst_identity_eq(decoded_fn, probe.unit, env))
     {
         flags = flags | UNIT_FLAG_PROCESS
     }

@@ -57,7 +57,7 @@ priv fn test_probe_inner_stub(
                     // Both providers hand out identical (slot, gen) pairs; only `issuer_id` distinguishes them.
                     let s1_ok: bool = inner_body1.slot == outer_body.slot && inner_body1.gen == outer_body.gen
                     let s2_ok: bool = inner_body2.slot == outer_body2.slot && inner_body2.gen == outer_body2.gen
-                    let ids_ok: bool = inner_issuer != 0u64 && inner_issuer != outer_issuer && inner_body1.issuer == inner_issuer && s1_ok && s2_ok && http.ClientStubCtrl.open_body_count() == 2u64
+                    let ids_ok: bool = inner_issuer != 0u64 && inner_issuer != outer_issuer && inner_body1.issuer.id() == inner_issuer && s1_ok && s2_ok && http.ClientStubCtrl.open_body_count() == 2u64
                     // Cross-provider read and close fail cleanly without touching the inner provider's slots.
                     let read_rejected: bool = ci_expect_read_fails(mut outer_body)
                     let close_rejected: bool = ci_expect_close_fails(move outer_body2)
@@ -97,7 +97,7 @@ test "client body handle rejects cross-provider read and close without touching 
 
 test "client stub bumps generation on slot reuse and rejects stale handles" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        let issuer: u64 = http.ClientStubCtrl.issuer_id()
+        let id = http.ClientStubCtrl.issuer_id()
         http.ClientStubCtrl.on_get("/a", 200u16, "first")
         http.ClientStubCtrl.on_get("/b", 200u16, "second")
 
@@ -106,7 +106,8 @@ test "client stub bumps generation on slot reuse and rejects stale handles" {
         let (_, _, ba): (u16, http.ClientHeaders, http.BodyHandle) = http.OpenedResponse.into_parts(move oa)
         let slot_a: u32 = ba.slot
         let gen_a: u32 = ba.gen
-        assert ba.issuer == issuer && slot_a == 0u32 && gen_a == 1u32
+        let issuer = ba.issuer
+        assert issuer.id() == id && id != 0 && slot_a == 0u32 && gen_a == 1u32
         http.Client.close_body(move ba)?
         assert http.ClientStubCtrl.open_body_count() == 0u64
 
@@ -119,10 +120,6 @@ test "client stub bumps generation on slot reuse and rejects stale handles" {
         let stale: http.BodyHandle = BodyHandle { issuer: issuer, slot: slot_a, gen: gen_a }
         assert ci_expect_read_fails(mut stale)
         assert ci_expect_close_fails(move stale)
-
-        let zero: http.BodyHandle = BodyHandle { issuer: 0u64, slot: slot_a, gen: 2u32 }
-        assert ci_expect_read_fails(mut zero)
-        assert ci_expect_close_fails(move zero)
 
         let oob: http.BodyHandle = BodyHandle { issuer: issuer, slot: 99u32, gen: 1u32 }
         assert ci_expect_read_fails(mut oob)

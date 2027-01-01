@@ -476,11 +476,11 @@ priv fn http.internal.redirect_body_key_new(issuer: u64, slot: u32, gen: u32) ->
 }
 
 priv fn redirect_body_key(h: BodyHandle) -> http.internal.RedirectBodyKey {
-    http.internal.redirect_body_key_new(h.issuer, h.slot, h.gen)
+    http.internal.redirect_body_key_new(h.issuer.id(), h.slot, h.gen)
 }
 
 priv fn upload_handle_key(h: UploadHandle) -> http.internal.RedirectBodyKey {
-    http.internal.redirect_body_key_new(h.issuer, h.slot, h.gen)
+    http.internal.redirect_body_key_new(h.issuer.id(), h.slot, h.gen)
 }
 
 priv fn upload_meta_insert<T: std.Storable>(

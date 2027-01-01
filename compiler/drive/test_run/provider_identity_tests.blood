@@ -1,0 +1,94 @@
+/// Exercise the real identity allocator, provider scopes and verdict cache in one workspace.
+namespace blood.drive
+
+priv const PROVIDER_IDENTITY_SUITE: str = """
+namespace app
+
+priv service Owner { fn token() -> std.sync.Identity }
+priv layer Owner.Local: Owner {
+    let identity: std.sync.Identity = std.sync.Identity.fresh()
+    fn token() -> std.sync.Identity { identity }
+}
+
+test "isolated" {
+    let first = provide { Owner.Local } {
+        let outer = Owner.token()
+        provide { Owner.Local } { assert outer != Owner.token() }
+        assert outer == Owner.token()
+        outer
+    }
+    provide { Owner.Local } { assert first != Owner.token() }
+}
+test "opaque" {
+    let a = std.sync.Identity.fresh()
+    let b = std.sync.Identity.fresh()
+    let copies = [a, b, a]
+    assert copies[0] == copies[2] && copies[0] != copies[1]
+}
+test "observed" {
+    provide { Owner.Local } {
+        assert Owner.token().id() != 0
+        assert Owner.token().id() == Owner.token().id()
+    }
+}
+test "counter" {
+    let a = std.sync.next_unique_id()
+    let x = std.sync.Identity.fresh()
+    assert a != std.sync.next_unique_id()
+    assert x != std.sync.Identity.fresh()
+}
+test "concurrent" {
+    provide { std.tasks.Tasks.Live } {
+        scope {
+            let child = fork { std.sync.Identity.fresh() }
+            let local = std.sync.Identity.fresh()
+            assert local != child.join_ok()
+        }
+    }
+}
+"""
+
+test "K2 cached identity comparisons preserve nested scopes and exclude process reads and forks" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved = bp_save_env(["BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved) }
+        bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+        let dir = std.os.temp_dir(sse_tmp(), "k2-identity")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/ws"
+        drive_copy_std(root)?
+        b2b_put(root, "workspace.blood", "Workspace { members: [\"std\", \"app\"] }\n")
+        b2b_put(root, "app/package.blood", "Package { name: \"app\" }\n")
+        b2b_put(root, "app/suite_tests.blood", PROVIDER_IDENTITY_SUITE)
+        let disk = blood.drive_core.system_disk()
+        let req = TestRequest { targets: ["app"] }
+        let cold = ffi_run(mut disk, "$dir/db", root, req)?
+        assert cold.ok && cold.executed == 5 && cold.cached == 0
+        let warm = ffi_run(mut disk, "$dir/db", root, req)?
+        assert warm.ok && warm.executed == 3 && warm.cached == 2
+        for c in warm.choices {
+            if c.name == "app.opaque" || c.name == "app.isolated" {
+                assert c.cached && c.tier is .Some(.TargetPure) && c.engine_bound
+            } else {
+                assert !c.cached && c.tier is .Some(.HostEffectful)
+            }
+        }
+
+        // Even trusted std loses the proof if a draw also touches another process singleton,
+        // or if equality observes more than whether its two inputs have the same identity.
+        let path = "std/sync/atomic.blood"
+        let source = std.sys.Fs.read_text("$root/$path")?
+        let one = TestRequest { targets: ["app"], filter: ["opaque"] }
+        for (old, replacement) in [
+            ("let id = next_unique_id()", "let _ = latch_process_seed(1); let id = next_unique_id()"),
+            ("if id == 0", "if id == 42"),
+            ("a.raw == b.raw", "a.raw == b.raw && a.raw != 0"),
+        ] {
+            let edited = source.replace(old, replacement)
+            assert edited != source
+            b2b_put(root, path, edited)
+            let changed = ffi_run(mut disk, "$dir/db", root, one)?
+            assert changed.ok && changed.executed == 1 && changed.choices[0].tier is .Some(.HostEffectful)
+        }
+    }
+}

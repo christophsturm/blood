@@ -3063,6 +3063,8 @@ priv fn sync_subcone_ok(
     summaries: Map<CloseNode, UnitSummary>,
 ) -> bool {
     let impure_mask = UNIT_FLAG_PROCESS | UNIT_FLAG_RUN_DEPENDENT | UNIT_FLAG_CCALL
+    let .Some(start_row) = row_by_node.get_cloned(start) else { return false }
+    let identity = audited_sync_boundary_ops(display_name(units[start_row].name)) is .Some(.Identity)
     let seen = Set.new<CloseNode>()
     let queue: Vec<CloseNode> = [start]
     let _ = seen.insert(start)
@@ -3071,6 +3073,15 @@ priv fn sync_subcone_ok(
         let cur = queue[i]
         i = i + 1u64
         let .Some(s) = summaries.get_view(cur) else { return false }
+        // The VM already gives each test its own RtRoot. Only mask the path from the opaque
+        // constructor to its draw and root address. Any other path to the counter stays live.
+        if identity {
+            if cur == start {
+                if s.callees.len() != 1 { return false }
+            } else if s.id == IDENTITY_COUNTER {
+                if s.callees.len() != 1 { return false }
+            } else if s.id != IDENTITY_ROOT || !s.callees.is_empty() { return false }
+        }
         if cur != start {
             if is_sync_subcone_rt_stop(s.id) {
                 let .Some(ri) = row_by_node.get_cloned(cur) else { return false }
@@ -3100,6 +3111,9 @@ priv fn sync_subcone_ok(
                 .Runtime { .. } => return false
             }
             let .Some(ns) = summaries.get_view(nxt) else { return false }
+            if identity && ns.id != (if cur == start { IDENTITY_COUNTER } else { IDENTITY_ROOT }) {
+                return false
+            }
             if is_guarded_mutex_park_edge(s.id, ns.id) {
                 let .Some(ri) = row_by_node.get_cloned(nxt) else { return false }
                 if units[ri].name.pkg != "std" || units[ri].name.ns != "std.rt" { return false }

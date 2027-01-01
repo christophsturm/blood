@@ -469,11 +469,11 @@ priv fn stub_open_locked(mut st: ClientStubState, req: ClientRequest) -> Result<
 
 priv fn stub_resolve_slot(
     st: ClientStubState,
-    issuer: u64,
+    issuer: BodyMintCap,
     slot: u32,
     gen: u32,
 ) -> Result<u64, ClientError> {
-    if issuer == 0u64 || issuer != st.cap.id() {
+    if issuer != st.cap {
         return Result<u64, ClientError>.Err {
             error: invalid_body_handle_error(Method.Get, "", "body handle belongs to a different http.Client provider"),
         }
@@ -489,7 +489,7 @@ priv fn stub_resolve_slot(
 
 priv fn stub_read_locked(
     mut st: ClientStubState,
-    issuer: u64,
+    issuer: BodyMintCap,
     slot: u32,
     gen: u32,
     max_bytes: u64,
@@ -533,7 +533,7 @@ priv fn stub_read_locked(
     }
 }
 
-priv fn stub_close_locked(mut st: ClientStubState, issuer: u64, slot: u32, gen: u32) -> Option<ClientError> {
+priv fn stub_close_locked(mut st: ClientStubState, issuer: BodyMintCap, slot: u32, gen: u32) -> Option<ClientError> {
     let idx: u64 = match stub_resolve_slot(st, issuer, slot, gen) {
         .Ok(i) => i,
         .Err(error) => return .Some(error),
@@ -577,7 +577,7 @@ priv fn stub_open(
 
 priv fn stub_read(
     store: std.sync.Shared<std.sync.Mutex<ClientStubState>>,
-    issuer: u64,
+    issuer: BodyMintCap,
     slot: u32,
     gen: u32,
     max_bytes: u64,
@@ -604,7 +604,7 @@ priv fn stub_close(
     }
     let err_opt: Option<ClientError> = .None
     std.sync.Shared.with_mutex<ClientStubState, ()>(store, |mut st: ClientStubState| {
-        err_opt = stub_close_locked(mut st, cap.id(), slot, gen)
+        err_opt = stub_close_locked(mut st, cap, slot, gen)
     })
     match err_opt {
         .None => (),
@@ -695,7 +695,7 @@ priv fn stub_execute_one(
         req,
         move opened,
         kept_bytes,
-        |slot, gen, ask| try stub_read(store, cap.id(), slot, gen, ask),
+        |slot, gen, ask| try stub_read(store, cap, slot, gen, ask),
         |move body| { stub_close(store, cap, move body) ?? () },
     )?
 }
@@ -731,7 +731,7 @@ pub layer http.Client.Stub(move config: ClientStubConfig): Client, ClientStubCtr
         let .Some((slot, gen)) = BodyHandle.parts(cap, handle) else {
             fail invalid_body_handle_error(Method.Get, "", "body handle belongs to a different http.Client provider")
         }
-        stub_read(store, cap.id(), slot, gen, max_bytes)?
+        stub_read(store, cap, slot, gen, max_bytes)?
     }
     fn close_body(move handle: BodyHandle) fails { ClientError } {
         let cap: BodyMintCap = stub_cap(store)
