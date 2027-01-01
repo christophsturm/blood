@@ -448,6 +448,8 @@ priv enum ProvideStep {
     Let { owner: u64, field: u64, slot: u64 }
     /// Register cleanup `call` of layer `owner`, a call over the state fields made so far.
     Cleanup { owner: u64, kind: blood.DeferKind, call: u32 }
+    /// Allocate the 1-byte active-op re-entrancy guard at state field `field` of a `mut`-capturing layer.
+    Guard { field: u64 }
     /// Make the selected services visible after construction.
     Reach { entry: Provided, lazy_unconfirmed: bool }
 }
@@ -464,14 +466,17 @@ priv fn provide_plan(env: Env, entry: Provided, call_opt: Option<std.meta.Expr>,
             for param in 0..params.len() { plan.steps.push(ProvideStep.BindParam { owner, param, call }) }
             Option.Some(callee)
         } else { Option.None }
-        let pcount = layer_state_param_count(state)
-        let lets = state.len() - pcount
+        let pcount = blood.layer_state_param_count(state)
+        let lets = blood.layer_state_let_count(state)
         for lk in 0..(lets + 1) {
             for c in cleanups {
                 let (made, call, kind) = blood.SigCleanup.parts(c)
                 if made.to_u64() == lk { plan.steps.push(ProvideStep.Cleanup { owner, kind, call }) }
             }
             if lk < lets { plan.steps.push(ProvideStep.Let { owner, field: pcount + lk, slot: params.len() + lk }) }
+        }
+        if blood.layer_state_has_guard(state) {
+            plan.steps.push(ProvideStep.Guard { field: state.len() - 1 })
         }
         let owner_path = p.clone()
         let owner_sig = sig.to_owned()

@@ -41,7 +41,13 @@ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
     if safe_nodes.contains(a) { return true }
     let node = try { tm_node(dh, types, env, 0, m, a.home, a.ty)? } catch { blood.Unsupported { .. } => return false }
     match node {
-        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float => true
+        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => true
+        blood.TyNode.Buf { elem } => {
+            visits += 1u64
+            if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, a.home, elem, depth + 1u32) { return false }
+            let _ = safe_nodes.insert(a)
+            true
+        }
         blood.TyNode.Array { elem, .. } => {
             visits += 1u64
             if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, a.home, elem, depth + 1u32) { return false }
@@ -81,15 +87,15 @@ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
             visiting.push(id)
             let scope = m.keys[ki].scope
             let ok = match sig.node {
-                blood.SigNode.Struct { fields, interior_mut, .. } => {
-                    if interior_mut { false } else {
+                blood.SigNode.Struct { fields, ownership, interior_mut, .. } => {
+                    if interior_mut || ownership.is_linear() { false } else {
                         for f in fields {
                             if !sg_ty_no_handle(dh, types, env, mut m, mut safe_frames, mut visiting, mut safe_nodes, mut visits, id, f.ty, depth + 1u32) { break false }
                         } else { true }
                     }
                 }
-                blood.SigNode.Enum { variants, .. } => {
-                    if scope is VariantScope.One { index: v } && v >= variants.len() { false } else {
+                blood.SigNode.Enum { variants, ownership, .. } => {
+                    if ownership.is_linear() || (scope is VariantScope.One { index: v } && v >= variants.len()) { false } else {
                         for vi in 0..variants.len() {
                             if scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi) {
                                 let v_ok = for f in variants[vi].fields {
@@ -111,35 +117,32 @@ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
     }
 }
 
-/// Whether `ty` evaluated in `TypeMemo` frame `home` qualifies as strictly plain immutable layer
-/// state: `CopyKind.Bits` and implicitly `Copy` (rejecting `CopyKind.Owner`, cloneable heap owners
-/// such as `Vec`/`str`, and non-`Copy` affine/linear nominals), free of inline `@interior_mut`
-/// cells, free of unresolved type parameters (including bounded `T: Copy`), free of borrows, and
-/// free of sealed raw pointer or runtime/OS handle origins (`sg_is_nonplain_origin`: `std.ffi`
-/// pointers, `std.rt.WinPtr`, watch/poll/shared-rw/task-cell/wait-source/dir-pin handles, and any
-/// non-`Structural` `nominal_crossing` nominal such as `std.ffi.CStr`).
-/// Shared across direct, spliced/forwarded, and specialized `stage_inst` paths; fails closed.
+/// Whether `ty` evaluated in `TypeMemo` frame `home` qualifies as deterministic pure layer state:
+/// primitives, deterministic owned heap containers (`str`, `buf<T>`, `Vec<T>`, `Map<K, V>`), and
+/// non-linear structs/enums/refined types free of inline `@interior_mut` cells, free of unresolved
+/// type parameters, free of borrows, and free of sealed raw pointer or runtime/OS handle origins
+/// (`sg_is_nonplain_origin`: `std.ffi` pointers, `std.rt.WinPtr`, watch/poll/shared-rw/task-cell/
+/// wait-source/dir-pin handles, and any non-`Structural` `nominal_crossing` nominal such as
+/// `std.ffi.CStr`). Shared across direct, spliced/forwarded, and specialized `stage_inst` paths;
+/// fails closed.
 priv fn ty_plain_state(grants: TypeGrants, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, home: u32, ty: blood.TyId) -> bool {
     if !sg_frame_table_ok(env, m, home) { return false }
     let ti = blood.Ordinal.index(ty)
     let prim = match m.keys[home.to_u64()].table {
-        TypeTable.Body => ti < types.nodes.len() && types.nodes[ti] is blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float
+        TypeTable.Body => ti < types.nodes.len() && types.nodes[ti] is blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str
         TypeTable.Sig { row } => {
             let sig = env.sig_view(row.to_u64())
-            ti < sig.types.nodes.len() && sig.types.nodes[ti] is blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float
+            ti < sig.types.nodes.len() && sig.types.nodes[ti] is blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str
         }
     }
     if prim { return true }
     let root: Vec<StackFrame> = [StackFrame { id: home, q: CrossingQ.Portable, guards: 0 }]
-    let kind = try { copy_kind_of(tm_walk_basic(grants, types, env, 0, TypeQ.Kind, mut m, mut root, home, ty, 0, 0)?.value) }
+    let linear = try { tm_walk_basic(grants, types, env, 0, TypeQ.Linear, mut m, mut root, home, ty, 0, 0)?.value == 1 }
         catch { blood.Unsupported { .. } => return false }
-    if !(kind is CopyKind.Bits) { return false }
+    if linear { return false }
     let inline_cell = try { tm_walk_basic(grants, types, env, 0, TypeQ.InlineCell, mut m, mut root, home, ty, 0, 0)?.value == 1 }
         catch { blood.Unsupported { .. } => return false }
     if inline_cell { return false }
-    let implicit_copy = try { tm_walk_basic(grants, types, env, 0, TypeQ.ImplicitCopy, mut m, mut root, home, ty, 0, 0)?.value == 0 }
-        catch { blood.Unsupported { .. } => return false }
-    if !implicit_copy { return false }
     let holds_ref = try { tm_walk_basic(grants, types, env, 0, TypeQ.Reference, mut m, mut root, home, ty, 0, 0)?.value == 1 }
         catch { blood.Unsupported { .. } => return false }
     if holds_ref { return false }
@@ -529,10 +532,9 @@ priv fn sg_evidence_deterministic_in(ev_table: Vec<blood.Evidence>, env: blood.S
     .Some(height)
 }
 
-/// Whether a non-foreign service or trait op's call-site evidence and trailing layer-state views
-/// are all resolved, host-free, deterministic, and strictly plain (`ty_plain_state`). Keeping
-/// non-`Copy`, `@interior_mut`, raw-pointer, and non-deterministic/open trait impls
-/// non-deterministic preserves `flow_lose` copy-taint tracking across caller wrappers.
+/// Whether a non-foreign service or trait op's evidence and trailing state arguments
+/// are resolved and deterministic. Owned data and exclusive lexical access are allowed.
+/// Interior cells, raw pointers and unresolved proofs fail closed.
 priv fn sg_op_deterministic(g: blood.cfg.Cfg, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, n: u32, service: bool, which: u32, param_count: u64, state_count: u64, args: Vec<blood.cfg.Arg>, evidence: Vec<blood.EvidenceId>) -> bool fails { blood.Unsupported } {
     if evidence.len() == 0 { return false }
     for ei in 0..evidence.len() {

@@ -2345,7 +2345,7 @@ test "front_run_sig wants nested plain-bits deps for a layer move parameter befo
     }
     let Option.Some(node) = layer_node else { assert false; return }
     let blood.SigNode.Layer { state, .. } = node else { assert false; return }
-    assert blood.check.layer_state_param_count(state) == 1 && state.len() == 2 && state[1].init is Option.Some(_)
+    assert blood.layer_state_param_count(state) == 1 && state.len() == 2 && state[1].init is Option.Some(_)
 }
 
 test "front_run_sig batches sibling cleanup defaults and dedupes repeated misses" {

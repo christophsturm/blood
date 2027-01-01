@@ -178,7 +178,7 @@ priv fn x_bound_ev_pos(gen: Vec<blood.SigGeneric>, evs: Vec<blood.EvidenceId>, p
 /// A spliced inner call's layer-state arguments in deduplicated first-visit pre-order over the
 /// mapped `x.evidence` roots: `Some((place, root_local))` for nodes inherited from the caller
 /// (`idx < m.caller_ev_len`), `None` for layers provided inside the spliced callee.
-priv fn x_call_state_plan(env: blood.Sigs, evs: Vec<blood.Evidence>, m: XMap, roots: [blood.EvidenceId], mut plan: Vec<Option<(PlaceId, Option<blood.LocalId>)>>, depth: u32) fails { ExpandCfgStop } {
+priv fn x_call_state_plan(env: blood.Sigs, evs: Vec<blood.Evidence>, m: XMap, roots: [blood.EvidenceId], mut plan: Vec<Option<XStateArg>>, depth: u32) fails { ExpandCfgStop } {
     let sp = try { evidence_state_plan(env, evs, roots, depth)? } catch { _ => fail x_bad() }
     plan.reserve(sp.layout.views)
     for node in sp.nodes {
@@ -188,7 +188,7 @@ priv fn x_call_state_plan(env: blood.Sigs, evs: Vec<blood.Evidence>, m: XMap, ro
             if len != node.views { fail x_bad() }
             for k in start..(start + len) { plan.push(Option.Some { value: m.ev_state_pool[k] }) }
         } else {
-            for _ in 0..node.views { plan.push(Option<(PlaceId, Option<blood.LocalId>)>.None) }
+            for _ in 0..node.views { plan.push(Option<XStateArg>.None) }
         }
     }
 }
@@ -738,7 +738,7 @@ priv fn x_op(mut x: XOut, mut d: XG, ctx: XCopyCtx, mut uses: Vec<Option<UseId>>
             let final_args = args.clone()
             let final_conv = conventions.clone()
             if ctx.m.origin is XMapOrigin.Callee && evidence.len() != 0 {
-                let plan: Vec<Option<(PlaceId, Option<blood.LocalId>)>> = []
+                let plan: Vec<Option<XStateArg>> = []
                 x_call_state_plan(x.env, x.evidence, ctx.m, evidence.view_of(), mut plan, 0)?
                 let has_inherited = for p in plan { if p is Option.Some { break true } } else { false }
                 if has_inherited {
@@ -750,16 +750,17 @@ priv fn x_op(mut x: XOut, mut d: XG, ctx: XCopyCtx, mut uses: Vec<Option<UseId>>
                     let modes: Vec<blood.Binder> = [final_conv[k] for k: u64 in 0..next]
                     for p in plan {
                         match p {
-                            Option.Some { value: (place, loc_opt) } => {
+                            Option.Some { value: arg } => {
                                 let target_place = if ctx.m.aliases is XAliasPolicy.Refuse {
-                                    let local = loc_opt ?? fail x_needs("a callee calls a stateful service inside an unexpanded closure", ctx.site)
+                                    let local = arg.local ?? fail x_needs("a callee calls a stateful service inside an unexpanded closure", ctx.site)
                                     let li = blood.Ordinal.index(local)
                                     if li >= x.locals.rows.len() { fail x_bad() }
-                                    x_add_extra_cap(mut extra_caps, local, blood.Binder.View)
+                                    x_add_extra_cap(mut extra_caps, local, arg.binder)
                                     d.ix.root(mut d.g, Root.Local { local }, x.locals.rows[li].ty)
-                                } else { place }
-                                all.push(Arg.Site { site: d.site(target_place, Use.View, ctx.new_op) })
-                                modes.push(blood.Binder.View)
+                                } else { arg.place }
+                                let how = if arg.binder is blood.Binder.Mut { Use.Mut } else { Use.View }
+                                all.push(Arg.Site { site: d.site(target_place, how, ctx.new_op) })
+                                modes.push(arg.binder)
                             }
                             Option.None => {
                                 all.push(final_args[next])

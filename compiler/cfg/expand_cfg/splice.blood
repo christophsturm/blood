@@ -794,7 +794,7 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body: 
     }
     let scaps = x_splice_capture_facts(mut x, d, args, own_def)?
     let ev_state_at = Map.new<u64, (u64, u64)>()
-    let ev_state_pool: Vec<(PlaceId, Option<blood.LocalId>)> = Vec.with_capacity(need_state)
+    let ev_state_pool: Vec<XStateArg> = Vec.with_capacity(need_state)
     let s_at: u64 = pc
     for node in sp.nodes {
         let start = ev_state_pool.len()
@@ -805,7 +805,7 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body: 
                 Root.Local { local } => if pp.steps.len() == 0 { Option.Some { value: local } } else { Option.None }
                 Root.Temp | Root.Arena => Option.None
             }
-            ev_state_pool.push((pl, loc))
+            ev_state_pool.push(XStateArg { place: pl, local: loc, binder: conventions[s_at] })
             s_at += 1
         }
         let _ = ev_state_at.insert(blood.Ordinal.index(node.id), (start, node.views))

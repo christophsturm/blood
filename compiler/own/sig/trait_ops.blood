@@ -11,10 +11,22 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
         _ => fail sg_malformed(n)
     }
     if method.symbol is Option.Some || method.variadic_from is Option.Some { fail sg_gap(n, blood.Feature.Construct { what: blood.Construct.TraitOpForm }) }
-    let state_count: u64 = 0
     let blood.cfg.Op.Call { evidence, conventions } = g.op(op) else { fail sg_malformed(n) }
-    for ev in evidence { let sc = sg_state_count(g, env, n, ev, 0)?; if sc > std.u64.MAX - state_count { fail sg_malformed(n) }; state_count += sc }
+    let plan = try { blood.cfg.evidence_state_plan(env, g.evidence, evidence.view_of(), 0)? } catch { _ => fail sg_malformed(n) }
+    let state_count = plan.layout.views
     if state_count > std.u64.MAX - method.params.len() || (method.params.len() != args.len() && method.params.len() + state_count != args.len()) { fail sg_malformed(n) }
+    // Each shared provider contributes its fields once, in the same order used by forwarding.
+    if args.len() > method.params.len() {
+        if conventions.len() != args.len() { fail sg_malformed(n) }
+        for node in plan.nodes {
+            let sig = env.sig_view(node.row.to_u64())
+            let .Layer { params, state, .. } = sig.node else { fail sg_malformed(n) }
+            for fi in 0..state.len() {
+                let actual = conventions[method.params.len() + node.offset + fi]
+                if actual != blood.layer_state_field_binder(params, state, fi) { fail sg_malformed(n) }
+            }
+        }
+    }
     let reads: Vec<Vec<blood.ParamPath>> = []
     let changes: Vec<Vec<blood.ParamPath>> = []
     for i: u64 in 0..method.params.len() {
@@ -28,9 +40,13 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
         else { changes.push(Vec.new<blood.ParamPath>()) }
     }
     for i: u64 in method.params.len()..args.len() {
-        if i >= conventions.len() || conventions[i] != blood.Binder.View { fail sg_malformed(n) }
         reads.push([sg_whole(i)])
-        changes.push([])
+        if conventions[i] is blood.Binder.Mut {
+            let formal = sg_arg_ty(g, args[i])
+            changes.push(mut_formal_changes(g, env, i, formal))
+        } else {
+            changes.push([])
+        }
     }
     let eff_rows = match effective_op_from(env, row, method) {
         EffectiveFrom.Rows { rows } => rows
@@ -225,8 +241,4 @@ priv fn sg_needs_pure_count(env: blood.Sigs, row: u32, needs: Vec<blood.SlotPath
         if blood.Sig.takes_evidence(sig) { count += 1u64 }
     }
     Option.Some { value: count }
-}
-
-priv fn sg_state_count(g: blood.cfg.Cfg, env: blood.Sigs, n: u32, ev: blood.EvidenceId, depth: u32) -> u64 fails { blood.Unsupported } {
-    (blood.cfg.evidence_layout(env, g.evidence, ev, depth) ?? fail sg_malformed(n)).views
 }

@@ -1,4 +1,4 @@
-/// Layer constructor parameters: `view` and `move` params, `mut` refusal,
+/// Layer constructor parameters: `view`, `move` and lexically exclusive `mut` params,
 /// retained parameter slots at the front of `SigNode.Layer.state`, move-in-`let` exclusion and
 /// use-after-move / linearity / `shareable` diagnostics, and `provide { L(args) }` wiring.
 namespace blood.check;
@@ -86,23 +86,33 @@ test "layer_state_param helpers parse only canonical retained param slots" {
     let bad_init = blood.SigStateField { name: "param 0", ty: blood.Ordinal.of(0), init: Option.Some(0) }
     let bad_txt = blood.SigStateField { name: "param x", ty: blood.Ordinal.of(0), init: Option.None }
     let let_f = blood.SigStateField { name: "param_0", ty: blood.Ordinal.of(0), init: Option.None }
-    assert layer_state_param_index(f0) == Option.Some(0)
-    assert layer_state_param_index(f12) == Option.Some(12)
-    assert layer_state_param_index(bad_zero) is Option.None
-    assert layer_state_param_index(bad_init) is Option.None
-    assert layer_state_param_index(bad_txt) is Option.None
-    assert layer_state_param_index(let_f) is Option.None
+    assert blood.layer_state_param_index(f0) == Option.Some(0)
+    assert blood.layer_state_param_index(f12) == Option.Some(12)
+    assert blood.layer_state_param_index(bad_zero) is Option.None
+    assert blood.layer_state_param_index(bad_init) is Option.None
+    assert blood.layer_state_param_index(bad_txt) is Option.None
+    assert blood.layer_state_param_index(let_f) is Option.None
     let st: Vec<blood.SigStateField> = [f0, f2, let_f]
-    assert layer_state_param_count(st) == 2
+    assert blood.layer_state_param_count(st) == 2
     assert layer_param_state_index(st, 0) == Option.Some(0)
     assert layer_param_state_index(st, 1) is Option.None
     assert layer_param_state_index(st, 2) == Option.Some(1)
 }
 
-test "layer constructor params accept view and move, refuse mut, and lay out retained state before lets" {
-    assert lp_verdict("layer L(seed: u64): Clock { fn read(delta: u64) -> u64 { seed + delta } }") == "accepted"
-    assert lp_verdict("layer L(move seed: u64): Clock { fn read(delta: u64) -> u64 { seed + delta } }") == "accepted"
-    assert lp_verdict("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { delta } }") == "layer_captures_borrow"
+test "layer constructor params accept view, move, and mut, and lay out retained state before lets" {
+    assert lp_verdict("layer L(seed: u64): Clock { fn read(delta: u64) -> u64 { delta + seed } }") == "accepted"
+    assert lp_verdict("layer L(move seed: u64): Clock { fn read(delta: u64) -> u64 { delta + seed } }") == "accepted"
+    assert lp_verdict("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { seed += delta; seed } }") == "accepted"
+    // mut param adds a trailing 1-byte @active re-entrancy guard slot; op receives both as Binder.Mut.
+    let dm = lp_draft("layer L(mut seed: u64): Clock { fn read(delta: u64) -> u64 { seed += delta; seed } }")?
+    let em = lp_env(dm.def)
+    let sm = sig_of(dm.def, em)?
+    let stm = blood.layer_state_fields(sm)
+    assert stm.len() == 2 && stm[0].name == "param 0" && stm[1].name == blood.LAYER_ACTIVE_GUARD_NAME
+    let cm = check(dm, em)?
+    assert cm.ops.len() == 1 && cm.ops[0].header.param_count == 3
+    assert cm.ops[0].locals.rows[1].binder is blood.Binder.Mut && cm.ops[0].locals.rows[2].binder is blood.Binder.Mut
+    assert cm.ops[0].blocks.rows.any(|b| b.term is blood.cfg.Term.Trap)
     // view param + let step: retained param is at state[0], let at state[1]; op gets explicit + 2 views.
     let d1 = lp_draft("layer L(seed: u64): Clock { let b: u64 = bump(seed); fn read(delta: u64) -> u64 { b + seed + delta } }")?
     let e1 = lp_env(d1.def)
@@ -117,7 +127,7 @@ test "layer constructor params accept view and move, refuse mut, and lay out ret
     let e2 = lp_env(d2.def)
     let s2 = sig_of(d2.def, e2)?
     let st2 = blood.layer_state_fields(s2)
-    assert st2.len() == 1 && st2[0].name == "b" && layer_state_param_count(st2) == 0
+    assert st2.len() == 1 && st2[0].name == "b" && blood.layer_state_param_count(st2) == 0
     assert check(d2, e2)?.ops[0].header.param_count == 2
     // Non-copy move param into let without `move` keyword is rejected; copy PlainBits is allowed.
     assert lp_verdict("layer L(move a: Fd): Clock { let b: Fd = a; defer drop(move b); ${LST_READ} }") == "convention_mismatch"
@@ -858,4 +868,478 @@ pub fn bad(${param}) -> u64 { provide { ${prov} } { Clock.read(0u64) } }
 """
         assert lsb_link_status(std_files, src, "app.bad") == want
     }
+}
+
+priv struct ReplayState {
+    priv cursor: u64
+    priv replies: Vec<str>
+    priv counts: Map<str, u64>
+}
+
+priv service ReplayTransport { fn call(req: str) -> str }
+
+priv layer ReplayReplies(mut state: ReplayState): ReplayTransport {
+    fn call(req: str) -> str {
+        let count = state.counts.lookup(req) ?? 0u64
+        state.counts.insert(req.clone(), count + 1)
+        state.cursor += 1
+        state.replies[state.cursor - 1].clone()
+    }
+}
+
+test "a lexical replay mock owns its replies and records requests in caller state" {
+    let state = ReplayState { cursor: 0, replies: ["ok", "done"], counts: Map.new<str, u64>() }
+    provide { ReplayReplies(mut state) } {
+        assert ReplayTransport.call("a") == "ok"
+        assert ReplayTransport.call("a") == "done"
+    }
+    assert state.cursor == 2 && state.counts.lookup("a") == .Some(2u64)
+}
+
+test "one mutable provider can satisfy two needs through calls, forwarding and block expansion" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let base = """
+namespace app
+pub service A { fn a() -> u64 }
+pub service B { fn b() -> u64 }
+pub layer Both(mut n: u64): A, B {
+    fn a() -> u64 { n += 1; n }
+    fn b() -> u64 { n += 10; n }
+}
+priv fn call_both() -> u64 needs { A, B } { A.a() + B.b() }
+priv fn relay() -> u64 needs { A, B } { call_both() }
+@inline priv fn block_both(body: || -> u64) -> u64 needs { A, B } {
+    A.a() + B.b() + call_both() + body()
+}
+pub service Join { fn sum() -> u64 }
+pub layer Wrapped: Join needs { A, B } { fn sum() -> u64 { call_both() } }
+priv fn via_layer() -> u64 needs { Join } { Join.sum() }
+"""
+    let ok = """
+${base}
+pub fn entry() -> u64 {
+    let n: u64 = 0
+    let shared = provide { Both(mut n), Wrapped } {
+        A.a() + B.b() + call_both() + relay() + block_both(|| -> u64 { 0u64 }) + via_layer()
+    }
+    let left: u64 = 0
+    let right: u64 = 100
+    let separate = provide { A = Both(mut left), B = Both(mut right) } { call_both() + relay() }
+    if shared != 402 || n != 66 || left != 2 || right != 120 { return 0u64 }
+    separate
+}
+"""
+    // Both specializations are reachable from the same entry in the same link.
+    assert lsb_link_status(files, ok, "app.entry") == "ok"
+    assert lsb_run_verified(files, ok, "app.entry", 500000)? == 233u64
+    let bad = """
+${base}
+pub fn entry() -> u64 {
+    let n: u64 = 0
+    provide { A = Both(mut n), B = Both(mut n) } { call_both() }
+}
+"""
+    assert lsb_link_status(files, bad, "app.entry") == "rej:layer_captures_borrow:app.entry"
+}
+
+test "lifted closures retain for mut element locks across nested bodies" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let base = """
+namespace app
+pub service Counter { fn inc() -> u64 }
+pub layer Both(mut n: u64): Counter { fn inc() -> u64 { n += 1; n } }
+priv fn run(f: () -> u64) -> u64 { f() }
+"""
+    for action in [
+        "elem = 90u64; 0u64",
+        "run() { elem }",
+        "provide { Both(mut elem) } { Counter.inc() }",
+        "defer { elem = 9u64 }; 0u64",
+    ] {
+        let src = """
+${base}
+pub fn entry() -> u64 {
+    let xs: [u64; 2] = [1u64, 2u64]
+    for elem in mut xs {
+        let _ = provide { Both(mut elem) } { run() { ${action} } }
+    }
+    xs[0]
+}
+"""
+        assert lsb_link_status(files, src, "app.entry") == "rej:layer_captures_borrow:app.entry"
+    }
+    let update = """
+${base}
+pub struct Pair { pub a: u64, pub b: u64 }
+pub layer Local(mut p: Pair): Counter { fn inc() -> u64 { p.a += 1; p.a } }
+pub fn entry() -> u64 {
+    let xs: [Pair; 1] = [Pair { a: 1, b: 2 }]
+    for elem in mut xs {
+        let _ = provide { Local(mut elem) } { run() { let p = Pair { a: 0, ..elem }; p.b } }
+    }
+    xs[0].a
+}
+"""
+    assert lsb_link_status(files, update, "app.entry") == "rej:layer_captures_borrow:app.entry"
+    let inside = """
+${base}
+pub fn entry() -> u64 {
+    let xs: [u64; 1] = [1u64]
+    for elem in mut xs {
+        let _ = run() { provide { Both(mut elem) } { run() { elem = 90u64; 0u64 } } }
+    }
+    xs[0]
+}
+"""
+    assert lsb_link_status(files, inside, "app.entry") == "rej:layer_captures_borrow:app.entry"
+    let ok = """
+${base}
+pub fn entry() -> u64 {
+    let xs: [u64; 2] = [1u64, 2u64]
+    for elem in mut xs {
+        let _ = provide { Both(mut elem) } { Counter.inc() }
+        let _ = run() { elem += 10; elem }
+    }
+    xs[0] + xs[1]
+}
+"""
+    assert lsb_run_verified(files, ok, "app.entry", 500000)? == 25u64
+}
+
+test "a helper publishes the whole provide borrow even without a service call" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let base = """
+namespace app
+pub service Counter { fn inc() -> u64 }
+pub layer Both(mut n: u64): Counter { fn inc() -> u64 { n += 1; n } }
+priv fn run(mut n: u64, f: () -> u64) -> u64 { provide { Both(mut n) } { f() } }
+priv fn relay(mut n: u64) -> u64 { run(mut n) { 0u64 } }
+"""
+    for call in ["run(mut n) { 0u64 }", "relay(mut n)"] {
+        let src = """
+${base}
+pub fn entry() -> u64 {
+    let n = 1u64
+    let alias: view u64 = n
+    let value = ${call}
+    alias + value
+}
+"""
+        assert lsb_link_status(files, src, "app.entry") == "rej:live_view:app.entry"
+    }
+    let dead = "${base}\npub fn entry() -> u64 { let n = 1u64; let alias: view u64 = n; let pre = alias + 1; pre + relay(mut n) }\n"
+    assert lsb_link_status(files, dead, "app.entry") == "ok"
+}
+
+test "direct and transitive needs share the same mutable provider in preorder" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let src = """
+namespace app
+pub service Counter { fn inc() -> u64 }
+pub layer Both(mut n: u64): Counter { fn inc() -> u64 { n += 1; n } }
+pub service Outer { fn next() -> u64 }
+pub service Side { fn other() -> u64 }
+pub service Joined { fn sum() -> u64 }
+pub layer LiveOuter(offset: u64): Outer needs { Counter } {
+    fn next() -> u64 { Counter.inc() + offset }
+}
+pub layer LiveSide: Side needs { Counter } { fn other() -> u64 { Counter.inc() } }
+pub layer Join: Joined needs { Outer, Side, Counter } {
+    fn sum() -> u64 { Outer.next() + Side.other() + Counter.inc() }
+}
+priv fn together() -> u64 needs { Outer, Counter } { Outer.next() + Counter.inc() }
+priv fn reverse() -> u64 needs { Counter, Outer } { Counter.inc() + together() }
+priv fn diamond() -> u64 needs { Outer, Side } { Outer.next() + Side.other() }
+@inline priv fn block_pair(body: || -> u64) -> u64 needs { Outer, Counter } {
+    reverse() + together() + body()
+}
+priv fn joined() -> u64 needs { Joined } { Joined.sum() }
+pub fn entry() -> u64 {
+    let n: u64 = 0
+    let sum = provide { Both(mut n), LiveOuter(100), LiveSide, Join } {
+        together() + reverse() + diamond() + block_pair(|| -> u64 { 0u64 }) + joined()
+    }
+    sum + n
+}
+"""
+    // Fifteen increments return 1 through 15, with six offsets and a final cursor of 15.
+    assert lsb_link_status(files, src, "app.entry") == "ok"
+    assert lsb_run_verified(files, src, "app.entry", 500000)? == 735u64
+}
+
+test "a recursive helper can rebind a direct need while the wrapper keeps its original provider" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let src = """
+namespace app
+pub service Counter { fn inc() -> u64 }
+pub layer Count(mut n: u64): Counter { fn inc() -> u64 { n += 1; n } }
+pub service Outer { fn next() -> u64 }
+pub layer Wrapper: Outer needs { Counter } { fn next() -> u64 { Counter.inc() } }
+priv fn rebound(depth: u64) -> u64 needs { Outer, Counter } {
+    if depth == 0 { return Outer.next() + Counter.inc() }
+    let inner = 100u64
+    let sum = provide { Count(mut inner) } { rebound(depth - 1) }
+    sum + inner
+}
+pub fn entry() -> u64 {
+    let n = 0u64
+    let sum = provide { Count(mut n), Wrapper } { rebound(1) }
+    sum + n
+}
+"""
+    // The recursive call needs two distinct counters. Only Outer increments n.
+    assert lsb_run_verified(files, src, "app.entry", 500000)? == 204u64
+}
+
+test "mutable layer active byte traps reentry and clears before failure teardown" {
+    let files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let source = """
+namespace app
+pub struct Boom {}
+pub service Tick { fn tick() -> u64; fn stop() fails { Boom } }
+pub layer Local(mut n: u64): Tick {
+    fn tick() -> u64 { n += 1; n }
+    fn stop() fails { Boom } { n += 100; fail Boom {} }
+}
+priv fn unwind(mut n: u64) fails { Boom } {
+    provide { Local(mut n) } {
+        defer { let _ = Tick.tick() }
+        errdefer { let _ = Tick.tick() }
+        Tick.stop()?
+    }
+}
+pub fn entry() -> u64 {
+    let n: u64 = 0
+    unwind(mut n) catch { Boom => () }
+    n
+}
+"""
+    let m = check_k2_link(files, source, "app.entry")?
+    lsb_verify_all(m)?
+    let heap = blood.eval.heap_new()
+    let budget = blood.eval.Budget { max_steps: 500000 }
+    assert blood.eval.eval_bits(blood.eval.run(m, m.entry, [], mut heap, budget)?)? == 102u64
+    // Ordinary alias checking already rejects a callback borrowing the same place. Enter
+    // each verified BIR op with its instance's active byte set to exercise the runtime path.
+    let checked = 0u64
+    for i in 0..m.functions.len() {
+        let ps = m.functions[i].function.params
+        if ps.len() != 2 || !(ps[0].convention is .Inout && ps[1].convention is .Inout) { continue }
+        let args: Vec<blood.eval.Val> = [.Bits { bits: 0 }, .Bits { bits: 1 }]
+        assert try {
+            let _ = blood.eval.run(m, i.to_u32(), args, mut heap, budget)?
+            false
+        } catch {
+            blood.eval.Trap { kind: .AssertionFailed, func, .. } => func == i.to_u32()
+            _ => ?
+        }
+        checked += 1
+    }
+    assert checked == 2
+}
+
+test "mut layer params mutate caller state across calls and unwinds and reject aliasing, double-borrow, re-entry, and shareable" {
+    let std_files: Vec<(str, str)> = [("rt.blood", OSL_RT)]
+    let base = """
+namespace app;
+pub struct Boom {}
+pub service Counter {
+    fn inc(d: u64) -> u64
+    fn fail_after(d: u64) -> u64 fails { Boom }
+    fn with_cb(f: () -> u64) -> u64
+}
+pub layer LocalCounter(mut n: u64): Counter {
+    fn inc(d: u64) -> u64 {
+        n += d
+        n
+    }
+    fn fail_after(d: u64) -> u64 fails { Boom } {
+        n += d
+        fail Boom {}
+    }
+    fn with_cb(f: () -> u64) -> u64 {
+        n += 1u64
+        f()
+    }
+}
+pub fn bump_twice() -> u64 needs { Counter } {
+    let a = Counter.inc(2u64)
+    let b = Counter.inc(3u64)
+    a + b
+}
+"""
+    // Normal mutation across multiple direct calls, helper calls, and fail/? unwinds.
+    let ok = """
+${base}
+pub struct Log { pub total: u64, pub tag: str }
+pub service Recorder { fn push(d: u64, move label: str) -> u64 }
+pub layer LocalRecorder(mut log: Log): Recorder {
+    fn push(d: u64, move label: str) -> u64 {
+        log.total += d
+        log.tag = move label
+        log.total
+    }
+}
+pub fn entry() -> u64 {
+    let n: u64 = 10u64
+    let sum = provide { LocalCounter(mut n) } {
+        let a = Counter.inc(1u64)
+        let b = bump_twice()
+        let _ = Counter.fail_after(100u64) catch { Boom => 0u64 }
+        let c = Counter.inc(4u64)
+        a + b + c
+    }
+    let log = Log { total: 0u64, tag: "init" }
+    let logged = provide { LocalRecorder(mut log) } {
+        let _ = Recorder.push(3u64, "first-heap-owned-string-over-23-bytes")
+        Recorder.push(4u64, "second")
+    }
+    // n: 10 -> 11 -> 13 -> 16 -> 116 (survives fail) -> 120; sum: 11 + (13+16) + 120 = 160
+    // logged == 7, log.total == 7, log.tag.len == 6 ("second")
+    sum * 100000u64 + n * 100u64 + logged + log.total + log.tag.len
+}
+"""
+    assert lsb_link_status(std_files, ok, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok, "app.entry", 500000)? == 16012020u64
+
+    // Direct read, write, defer read, closure read, duplicate capture, and nested provide are refused.
+    let bad_read = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { let _ = Counter.inc(1u64); n } }\n"
+    let bad_write = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { n = 9u64; Counter.inc(1u64) } }\n"
+    let bad_defer = "${base}\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { defer { let _ = n }; Counter.inc(1u64) } }\n"
+    let bad_errdefer = "${base}\npub fn bad() -> u64 fails { Boom } { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { errdefer { n = 0 }; Counter.fail_after(1u64)? } }\n"
+    let bad_closure = "${base}\nfn call_it(f: () -> u64) -> u64 { f() }\npub fn bad() -> u64 { let n: u64 = 0u64\n provide { LocalCounter(mut n) } { call_it() { n } } }\n"
+    let bad_double = """
+${base}
+pub service Other { fn get() -> u64 }
+pub layer OtherL(mut m: u64): Other { fn get() -> u64 { m } }
+pub fn bad() -> u64 {
+    let n: u64 = 0u64
+    provide { LocalCounter(mut n), OtherL(mut n) } { Counter.inc(1u64) + Other.get() }
+}
+"""
+    let bad_reenter = """
+${base}
+pub fn bad() -> u64 {
+    let n: u64 = 0u64
+    provide { LocalCounter(mut n) } { Counter.with_cb() { Counter.inc(1u64) } }
+}
+"""
+    let bad_shareable = """
+namespace app;
+pub shareable service SharedCounter { fn inc() -> u64 }
+pub layer BadShared(mut n: u64): SharedCounter { fn inc() -> u64 { n += 1u64; n } }
+pub fn bad() -> u64 { 0u64 }
+"""
+    assert lsb_link_status(std_files, bad_read, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_write, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_defer, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_errdefer, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_closure, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_double, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_reenter, "app.bad").starts_with("rej:")
+    assert lsb_link_status(std_files, bad_shareable, "app.BadShared") == "rej:layer_service_mismatch:app.BadShared"
+
+    // Struct updates (Copy, heap-owned move, full override, and inside defer) and pattern matches
+    // cannot bypass exclusive borrowing of `mut` layer state.
+    let state_base = """
+${base}
+pub struct State { pub n: u64, pub tag: u64 }
+pub struct Log { pub total: u64, pub tag: str }
+pub layer StateCounter(mut s: State): Counter {
+    fn inc(d: u64) -> u64 { s.n += d; s.n }
+    fn fail_after(d: u64) -> u64 fails { Boom } { s.n += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { s.n += 1u64; f() }
+}
+pub layer LogCounter(mut log: Log): Counter {
+    fn inc(d: u64) -> u64 { log.total += d; log.total }
+    fn fail_after(d: u64) -> u64 fails { Boom } { log.total += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { log.total += 1u64; f() }
+}
+"""
+    let bad_update = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { let _ = Counter.inc(1u64); let copy = State { tag: 0u64, ..s }; copy.n } }\n"
+    let bad_update_defer = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { defer { let _ = State { tag: 0u64, ..s } }; Counter.inc(1u64) } }\n"
+    let bad_update_move = "${state_base}\npub fn bad() -> u64 { let log = Log { total: 10u64, tag: \"heap-owned-string-over-23-bytes\" }\n provide { LogCounter(mut log) } { let moved = Log { total: 0u64, ..log }; moved.tag.len } }\n"
+    let bad_update_all = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { let copy = State { n: 1u64, tag: 2u64, ..s }; copy.n } }\n"
+    let bad_match = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }\n provide { StateCounter(mut s) } { match s { State { n, .. } => n } } }\n"
+    assert lsb_link_status(std_files, bad_update, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_defer, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_move, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_update_all, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_match, "app.bad") == "rej:layer_captures_borrow:app.bad"
+
+    // Pre-existing views (scalars, fields, transitive views, slices, mut params, and view-base updates)
+    // cannot survive entry into `provide`, even before the first op call or when zero ops are called;
+    // a view whose last use precedes `provide` stands.
+    let bad_view_before_call = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; provide { LocalCounter(mut n) } { let before = alias + 1u64; Counter.inc(1u64) + before } }\n"
+    let bad_view_no_call = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; provide { LocalCounter(mut n) } { alias + 1u64 } }\n"
+    let bad_view_after = "${base}\npub fn bad() -> u64 { let n = 10u64; let alias: view u64 = n; let _ = provide { LocalCounter(mut n) } { 0u64 }; alias + 1u64 }\n"
+    let bad_field_view = "${state_base}\npub fn bad() -> u64 { let log = Log { total: 10u64, tag: \"heap-owned-string-over-23-bytes\" }; let f: view str = log.tag; provide { LogCounter(mut log) } { f.len } }\n"
+    let bad_trans_view = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let r: view State = s; let f: view u64 = r.n; provide { StateCounter(mut s) } { f } }\n"
+    let bad_param_view = "${state_base}\npub fn bad(mut s: State) -> u64 { let a: view u64 = s.n; provide { StateCounter(mut s) } { a } }\n"
+    let bad_field_mut_view = "${state_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let a: view State = s; provide { LocalCounter(mut s.n) } { a.n } }\n"
+    let bad_update_closure = "${state_base}\nfn call_it(f: () -> u64) -> u64 { f() }\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; provide { StateCounter(mut s) } { call_it() { let copy = State { tag: 0u64, ..s }; copy.n } } }\n"
+    let bad_for_mut = "${base}\npub fn bad() -> u64 { let xs: [u64; 2] = [1u64, 2u64]; for elem in mut xs { provide { LocalCounter(mut elem) } { elem = 9u64 } }; xs[0] }\n"
+    let ok_for_mut = "${base}\npub fn entry() -> u64 { let xs: [u64; 2] = [1u64, 2u64]; for elem in mut xs { let _ = provide { LocalCounter(mut elem) } { Counter.inc(10u64) } }; xs[0] + xs[1] }\n"
+    let ok_view_dead = "${base}\npub fn entry() -> u64 { let n = 10u64; let alias: view u64 = n; let pre = alias + 1u64; let res = provide { LocalCounter(mut n) } { Counter.inc(1u64) }; pre + res }\n"
+    assert lsb_link_status(std_files, bad_view_before_call, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_view_no_call, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_view_after, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_field_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_trans_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_param_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_field_mut_view, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_update_closure, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_for_mut, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, ok_for_mut, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_for_mut, "app.entry", 500000)? == 23u64
+    assert lsb_link_status(std_files, ok_view_dead, "app.entry") == "ok"
+
+    // Delayed lowering (open-typed tails through `flow_value`, open-generic struct updates,
+    // open `if` branches, and deferred dot-method closures) still enforces the source-access lock.
+    let delayed_base = """
+${state_base}
+pub struct Box<T> { pub v: T, pub tag: u64 }
+pub layer BoxCounter(mut b: Box<u64>): Counter {
+    fn inc(d: u64) -> u64 { b.v += d; b.v }
+    fn fail_after(d: u64) -> u64 fails { Boom } { b.v += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { b.v += 1u64; f() }
+}
+pub fn id_val<T>(move x: T) -> T { x }
+pub fn Box.apply<T>(b: Box<T>, f: (T) -> u64) -> u64 { f(b.v) }
+"""
+    let bad_open_update = "${delayed_base}\npub fn bad() -> u64 { let b = Box { v: 10u64, tag: 4u64 }; let out = provide { BoxCounter(mut b) } { let _ = Counter.inc(1u64); Box { tag: 0u64, ..b } }; out.v }\n"
+    let bad_open_tail = "${delayed_base}\npub fn bad() -> u64 { let b = Box { v: 10u64, tag: 4u64 }; let out = id_val(provide { BoxCounter(mut b) } { let _ = Counter.inc(1u64); b }); out.v }\n"
+    let bad_open_if = "${delayed_base}\npub fn bad(flag: bool) -> u64 { let s = State { n: 10u64, tag: 4u64 }; let out = id_val(provide { StateCounter(mut s) } { let _ = Counter.inc(1u64); if flag { State { tag: 1u64, ..s } } else { State { n: 0u64, tag: 2u64 } } }); out.n }\n"
+    let bad_deferred_dot = "${delayed_base}\npub fn bad() -> u64 { let s = State { n: 10u64, tag: 4u64 }; let holder = Box { v: 1u64, tag: 0u64 }; provide { StateCounter(mut s) } { holder.apply(|x| { let copy = State { tag: x, ..s }; copy.n }) } }\n"
+    assert lsb_link_status(std_files, bad_open_update, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_open_tail, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_open_if, "app.bad") == "rej:layer_captures_borrow:app.bad"
+    assert lsb_link_status(std_files, bad_deferred_dot, "app.bad") == "rej:layer_captures_borrow:app.bad"
+
+    // Ordinary `@inline` functions keep Blood's field-sensitive exclusivity (matching non-inline calls),
+    // whereas `provide { L(mut p) }` enforces whole-place exclusivity at entry.
+    let inline_base = """
+${base}
+pub struct Pair { pub a: u64, pub b: u64 }
+pub layer PairCounter(mut p: Pair): Counter {
+    fn inc(d: u64) -> u64 { p.a += d; p.a }
+    fn fail_after(d: u64) -> u64 fails { Boom } { p.a += d; fail Boom {} }
+    fn with_cb(f: () -> u64) -> u64 { p.a += 1u64; f() }
+}
+@inline pub fn bump_a(mut p: Pair, f: () -> ()) { p.a += 1u64; f() }
+@inline pub fn inc_a(mut p: Pair) { p.a += 1u64 }
+@inline pub fn noop_mut(mut x: u64, f: () -> ()) { f() }
+"""
+    let ok_inline_disjoint = "${inline_base}\npub fn entry() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let bv: view u64 = p.b; bump_a(mut p) { () }; bv + p.a }\n"
+    let ok_inline_noop = "${inline_base}\npub fn entry() -> u64 { let n = 10u64; let alias: view u64 = n; noop_mut(mut n) { () }; alias + 1u64 }\n"
+    let bad_inline_overlap = "${inline_base}\npub fn bad() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let av: view u64 = p.a; bump_a(mut p) { () }; av + p.a }\n"
+    let bad_provide_disjoint_view = "${inline_base}\npub fn bad() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let bv: view u64 = p.b; provide { PairCounter(mut p) } { Counter.inc(1u64) + bv } }\n"
+    assert lsb_link_status(std_files, ok_inline_disjoint, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_inline_disjoint, "app.entry", 500000)? == 4u64
+    let plain = "${inline_base}\npub fn entry() -> u64 { let p = Pair { a: 1u64, b: 2u64 }; let bv: view u64 = p.b; inc_a(mut p); bv + p.a }\n"
+    assert lsb_run_verified(std_files, plain, "app.entry", 500000)? == 4u64
+    assert lsb_link_status(std_files, ok_inline_noop, "app.entry") == "ok"
+    assert lsb_run_verified(std_files, ok_inline_noop, "app.entry", 500000)? == 11u64
+    assert lsb_link_status(std_files, bad_inline_overlap, "app.bad") == "rej:live_view:app.bad"
+    assert lsb_link_status(std_files, bad_provide_disjoint_view, "app.bad") == "rej:live_view:app.bad"
 }

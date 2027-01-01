@@ -115,6 +115,15 @@ priv struct XAlias {
     priv steps: Vec<XAliasStep> = []
 }
 
+/// A state argument inherited by an expanded call. Closures need an unprojected root
+/// to capture it. Both calls and captures retain the caller's access convention.
+@derive(Copy)
+priv struct XStateArg {
+    priv place: PlaceId
+    priv local: Option<blood.LocalId>
+    priv binder: blood.Binder
+}
+
 priv struct XMap {
     priv locals: Vec<XLocal>
     priv alias_targets: Vec<Option<XAlias>> = []
@@ -124,9 +133,9 @@ priv struct XMap {
     priv caller_ev_len: u64 = 0
     /// Inherited `(start, len)` into `ev_state_pool` keyed by caller `x.evidence` index.
     priv ev_state_at: Map<u64, (u64, u64)> = Map.new()
-    /// Inherited `(place, root_local)` entries (`None` when projected), so a callee closure copied
+    /// Inherited `(place, root_local, binder)` entries (`None` when projected), so a callee closure copied
     /// in `x_copy_body` can materialize and capture inherited layer state.
-    priv ev_state_pool: Vec<(PlaceId, Option<blood.LocalId>)> = []
+    priv ev_state_pool: Vec<XStateArg> = []
     priv origin: XMapOrigin = XMapOrigin.BlockLiteral
     priv table: blood.Column<blood.ClosureId, CfgClosure> = blood.Column.new<blood.ClosureId, CfgClosure>()
     /// Caller closure literals bound to callee `XLocal.Block` formals `(callee_local, closure_id)`.

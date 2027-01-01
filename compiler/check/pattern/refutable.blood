@@ -452,7 +452,7 @@ priv fn ref_combine(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs:
         other => { live.truncate(saved); fail other }
     }
     live.truncate(saved)
-    let next = Request { expr: rhs, scope: std.mem.take(mut a.scope), narrow: std.mem.take(mut a.narrow), ctx: Context { mode: FailureMode.Plain, elab: Mode.from_hint(Option.None, ExpectOrigin.Slot { site: site(rhs) }) }, provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone() }
+    let next = Request { expr: rhs, scope: std.mem.take(mut a.scope), narrow: std.mem.take(mut a.narrow), ctx: Context { mode: FailureMode.Plain, elab: Mode.from_hint(Option.None, ExpectOrigin.Slot { site: site(rhs) }) }, provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone(), provide_mut_borrows: r.provide_mut_borrows.clone() }
     if a.locals.len() == 0 {
         let b = ref_step(env, mut s, next, jump, sense, mut live)?
         let tests = a.tests
@@ -531,7 +531,7 @@ pub fn condition_if(env: Env, mut s: State, r: Request, cond: std.meta.Expr, the
     let c = condition(env, mut s, child(r, cond, Option.None), no, mut live)?
     let then_at = s.b.at
     s.b.at = Option.None
-    let yes = Request { expr: r.expr, scope: std.mem.take(mut c.scope), narrow: std.mem.take(mut c.narrow), ctx: r.ctx, provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone() }
+    let yes = Request { expr: r.expr, scope: std.mem.take(mut c.scope), narrow: std.mem.take(mut c.narrow), ctx: r.ctx, provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone(), provide_mut_borrows: r.provide_mut_borrows.clone() }
     let cur_hint = Mode.closed(mut s, r.ctx.elab)?
     let flip = r.ctx.elab is Mode.Synth && sibling_typed(env, then_branch) && !sibling_typed(env, else_branch)
     // Each branch is written in its own block; `flip` checks the else side first.

@@ -790,12 +790,12 @@ priv fn inst_call_state_plan(evs: Vec<blood.Evidence>, roots: [blood.EvidenceId]
 
 priv fn inst_ev_state_tys(evidence: Vec<blood.Evidence>, id: blood.EvidenceId, env: blood.Sigs, mut types: blood.Types, depth: u32) -> Vec<blood.TyId> fails { blood.Unsupported } {
     let ix = blood.check.type_interner_new()
-    let out: Vec<blood.TyId> = []
+    let out: Vec<blood.cfg.CfgLocal> = []
     let nl = Map.new<u64, u32>()
     let cache = blood.cfg.EvidencePlanCache.new()
     let one: [blood.EvidenceId; 1] = [id]
-    inst_bound_state_tys(evidence, one[0..1], env, 0u32, depth, mut types, mut ix, mut out, mut nl, mut cache)?
-    out
+    inst_bound_state_params(evidence, one[0..1], env, 0u32, depth, mut types, mut ix, mut out, mut nl, mut cache)?
+    [p.ty for p in out]
 }
 
 test "LINK2R-19: inst_prefix_slot, instance_pool_rebased, and inst_ev_state_tys preserve forwarded" {
@@ -978,20 +978,20 @@ test "distinct stateful layers enforce MAX_INST_EV_STATES and param-index overfl
 
     let ix = blood.check.type_interner_new()
     let tys = blood.Types { nodes: [] }
-    let st_ok: Vec<blood.TyId> = []
+    let st_ok: Vec<blood.cfg.CfgLocal> = []
     let nl_ok = Map.new<u64, u32>()
     let cap_cache = blood.cfg.EvidencePlanCache.new()
-    inst_bound_state_tys(ev, roots64.view_of(), env, 0u32, 0u32, mut tys, mut ix, mut st_ok, mut nl_ok, mut cap_cache)?
+    inst_bound_state_params(ev, roots64.view_of(), env, 0u32, 0u32, mut tys, mut ix, mut st_ok, mut nl_ok, mut cap_cache)?
     assert st_ok.len() == MAX_INST_EV_STATES && tys.nodes.len() == 1u64
 
-    let st_bad: Vec<blood.TyId> = []
+    let st_bad: Vec<blood.cfg.CfgLocal> = []
     let nl_bad = Map.new<u64, u32>()
-    assert try { inst_bound_state_tys(ev, roots65.view_of(), env, 0u32, 0u32, mut tys, mut ix, mut st_bad, mut nl_bad, mut cap_cache)?; false } catch { gap => inst_ev_is_unsupported(gap) }
+    assert try { inst_bound_state_params(ev, roots65.view_of(), env, 0u32, 0u32, mut tys, mut ix, mut st_bad, mut nl_bad, mut cap_cache)?; false } catch { gap => inst_ev_is_unsupported(gap) }
 
     // `from` near `u32.MAX` fails closed without wrapping.
     let one: [blood.EvidenceId; 1] = [blood.Ordinal.of(extra)]
-    let st_ovf: Vec<blood.TyId> = []
-    assert try { inst_bound_state_tys(ev, one[0..1], env, std.u32.MAX, 0u32, mut tys, mut ix, mut st_ovf, mut nl_bad, mut cap_cache)?; false } catch { gap => inst_ev_is_unsupported(gap) }
+    let st_ovf: Vec<blood.cfg.CfgLocal> = []
+    assert try { inst_bound_state_params(ev, one[0..1], env, std.u32.MAX, 0u32, mut tys, mut ix, mut st_ovf, mut nl_bad, mut cap_cache)?; false } catch { gap => inst_ev_is_unsupported(gap) }
 
     let nl = Map.new<u64, u32>()
     let p_ok = InstStatePlan {}

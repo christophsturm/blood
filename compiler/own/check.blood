@@ -292,12 +292,20 @@ priv fn check_op_rules(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut bind_p
                 check_note(ctx.g, mut out, id, blood.Code.RegionEscapeReturn, Option<OwnPathId>.None, ctx.domains)
             }
         }
-        blood.cfg.Op.SpliceMut { site } => {
+        blood.cfg.Op.SpliceMut { site, whole } => {
             let place = ctx.g.use_site(site).place
+            let base = flow_path(ctx.g, ctx.domains, place)
+            let write = ResolveAccess.Write { g: ctx.g, env: ctx.env }
+            if whole {
+                let resolved_base = check_resolved_paths_in(
+                    ctx.domains, ctx.flow.loans, cur, [base], write, mut memo,
+                )
+                for path in resolved_base {
+                    check_exclusive(ctx, cur, ExclusiveCheck { id, path, exclusive: true, site: Option.Some(site), refill: Option.None }, [], mut out)
+                }
+            }
             if mut_formal_handle_step(ctx.g, ctx.env, ctx.g.places.rows[blood.Ordinal.index(place)].ty) is Option.Some(step) {
-                let base = flow_path(ctx.g, ctx.domains, place)
                 let handle = flow_extend(ctx.domains, base, [step]) ?? fail mode_bad(own_point_site(ctx.g, .BeforeOp { op: id }))
-                let write = ResolveAccess.Write { g: ctx.g, env: ctx.env }
                 let resolved = check_resolved_paths_in(
                     ctx.domains, ctx.flow.loans, cur, [handle], write, mut memo,
                 )

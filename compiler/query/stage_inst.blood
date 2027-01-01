@@ -1837,7 +1837,7 @@ priv fn inst_impl_op_explicit_params(env: blood.Sigs, own: u64, body_idx: u64) -
 
 /// Whether a `Layer` written op or `Service` default op instance carries only plain trailing
 /// layer-state parameters (matching `sg_op_deterministic` via `ty_plain_state`). Keeps non-inline
-/// layers with unused `@interior_mut`, non-`Copy`, or raw-pointer state `UNIT_FLAG_PROCESS` even
+/// layers with unused `@interior_mut`, linear, handle or raw-pointer state `UNIT_FLAG_PROCESS` even
 /// when the body returns a constant without executing a non-deterministic `BirOp`. Fails closed.
 priv fn inst_impl_op_state_plain(id: blood_core.DefId, env: blood.Sigs, body_idx: u64, cfg: blood.cfg.Cfg) -> bool {
     let subject = blood.DefSubject.Definition { hi: id.hi, lo: id.lo }
