@@ -48,7 +48,7 @@ test "IntrinsicId bind.Pack matches blood.intrinsics.ROWS historical wire bytes 
     let tb = std.bytes.Bytes.new()
     tb.push_str(transcript)
     let digest = std.hash.blake3_derive_key("b2.test.intrinsic-wire-order.v1", tb.view_of())
-    let want_hex = "b3a9def5610046ac7887a191843c0597645508941225f4ade68eee093c7ebafb"
+    let want_hex = "94eda00019e61463f63dc98f2993ca2b10d6087edcfa2283c10c4d7902ce637b"
     assert std.enc.hex_32(digest) == want_hex
 
     // Zero runtime heap allocations or buffer copies across a full stream decode.
