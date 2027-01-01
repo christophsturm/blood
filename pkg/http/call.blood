@@ -548,6 +548,11 @@ pub fn http.internal.body_slots_alloc(
     }
 }
 
+/// ClientFetch supplies a numeric issuer. Loopback already holds the capability.
+priv fn http.internal.body_slots_issuer(st: http.internal.BodySlotTable, id: u64) -> Option<BodyMintCap> {
+    if id != 0 && id == st.cap.id() { .Some(st.cap) } else { .None }
+}
+
 pub fn http.internal.body_slots_read_locked(
     mut st: http.internal.BodySlotTable,
     issuer: u64,
@@ -556,7 +561,19 @@ pub fn http.internal.body_slots_read_locked(
     max_bytes: u64,
     cancelled: bool,
 ) -> Result<ClientBodyChunk, ClientError> {
-    let valid_issuer: bool = issuer != 0u64 && issuer == st.cap.id()
+    let cap = body_slots_issuer(st, issuer)
+    body_slots_read_checked(mut st, cap, slot, gen, max_bytes, cancelled)
+}
+
+priv fn http.internal.body_slots_read_checked(
+    mut st: http.internal.BodySlotTable,
+    issuer: Option<BodyMintCap>,
+    slot: u32,
+    gen: u32,
+    max_bytes: u64,
+    cancelled: bool,
+) -> Result<ClientBodyChunk, ClientError> {
+    let valid_issuer = issuer == .Some(st.cap)
     let idx: u64 = slot.to_u64()
     let valid_slot: bool = valid_issuer && idx < st.slots.len() && st.slots[idx].live && st.slots[idx].gen == gen
     if cancelled {
@@ -602,7 +619,17 @@ pub fn http.internal.body_slots_close_locked(
     slot: u32,
     gen: u32,
 ) -> Option<ClientError> {
-    if issuer == 0u64 || issuer != st.cap.id() {
+    let cap = body_slots_issuer(st, issuer)
+    body_slots_close_checked(mut st, cap, slot, gen)
+}
+
+priv fn http.internal.body_slots_close_checked(
+    mut st: http.internal.BodySlotTable,
+    issuer: Option<BodyMintCap>,
+    slot: u32,
+    gen: u32,
+) -> Option<ClientError> {
+    if issuer != .Some(st.cap) {
         return .Some(invalid_body_handle_error(Method.Get, "", "body handle belongs to a different http.Client provider"))
     }
     let idx: u64 = slot.to_u64()
@@ -667,7 +694,7 @@ priv fn loopback_read_handle(
         value: ClientBodyChunk { data: [], done: true },
     }
     std.sync.Mutex.with<http.internal.BodySlotTable, ()>(store, |mut st: http.internal.BodySlotTable| {
-        outcome = http.internal.body_slots_read_locked(mut st, cap.id(), slot, gen, max_bytes, cancelled)
+        outcome = http.internal.body_slots_read_checked(mut st, .Some(cap), slot, gen, max_bytes, cancelled)
     })
     match outcome {
         .Ok(value) => value,
@@ -688,7 +715,7 @@ priv fn loopback_close_handle(
     }
     let err_opt: Option<ClientError> = Option.None
     std.sync.Mutex.with<http.internal.BodySlotTable, ()>(store, |mut st: http.internal.BodySlotTable| {
-        err_opt = http.internal.body_slots_close_locked(mut st, cap.id(), slot, gen)
+        err_opt = http.internal.body_slots_close_checked(mut st, .Some(cap), slot, gen)
     })
     match err_opt {
         .None => (),

@@ -464,6 +464,8 @@ priv const SYNC_BOUNDARY_FLAGS: u8 =
 priv enum SyncBoundaryOps {
     /// Zero nondeterministic BIR ops (`Shared.release_mutex`).
     Deterministic,
+    /// No nondeterministic ops in the constructor. Close verifies the counter call separately.
+    Identity,
     /// `CellStore` only (`Shared.new_mutex`).
     CellStore,
     /// `CellLoad` and `AtomicAddr` only (`shared_mutex_enter`).
@@ -477,13 +479,15 @@ priv struct SyncBoundaryStdEntry {
     priv ops: SyncBoundaryOps
 }
 
-/// Interim audited trusted-`std` `Shared<Mutex<T>>` lifecycle boundaries. None takes a closure or
+/// Interim audited trusted-`std` synchronization boundaries. None takes a closure or
 /// exposes the box address (and `inst_touches_sealed_repr` marks any other unit constructing,
 /// casting, or projecting a field of `std.sync.Shared` as `UNIT_FLAG_PROCESS`). In a test cone
 /// with no unmasked `Fork`, fiber, native-task, or `CCall` edge, locking is single-threaded and
-/// re-entrant lock traps deterministically in `mutex_lock_slow_inner` before parking.
+/// re-entrant lock traps deterministically in `mutex_lock_slow_inner` before parking. An identity
+/// can be copied and compared across providers. Its numeric projection stays process-bound.
 // compat: expires: 2027-01-28 (#8953, #3015) delete once std engine-bound marker lands
-priv const AUDITED_SYNC_BOUNDARY_STD: [SyncBoundaryStdEntry; 4] = [
+priv const AUDITED_SYNC_BOUNDARY_STD: [SyncBoundaryStdEntry; 5] = [
+    SyncBoundaryStdEntry { label: "std.sync.Identity.fresh", ops: .Identity },
     SyncBoundaryStdEntry { label: "std.sync.Shared.new_mutex", ops: .CellStore },
     SyncBoundaryStdEntry { label: "std.sync.Shared.release_mutex", ops: .Deterministic },
     SyncBoundaryStdEntry { label: "std.sync.shared_mutex_enter", ops: .Enter },
@@ -496,6 +500,9 @@ priv fn audited_sync_boundary_ops(label: str) -> Option<SyncBoundaryOps> {
     }
     .None
 }
+
+priv const IDENTITY_COUNTER: blood.link.UnitId = .Symbol { sym: engine_bound_pub_sym("std.sync.next_unique_id") }
+priv const IDENTITY_ROOT: blood.link.UnitId = .Symbol { sym: engine_bound_pub_sym("std.rt.root_at") }
 
 /// Whether `id` is one of the `RT_PROCESS_BOUNDARIES` rows with `sync_stop: true`, where
 /// `sync_subcone_ok` may stop walking inside an audited `Shared<Mutex<T>>` sub-cone.

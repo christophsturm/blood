@@ -280,6 +280,7 @@ pub const TEST_DISPATCH_BYTES_MAX_LEN: u32 = 4096u32
 pub const STD_SYNC_MUTEX_ORIGIN: NominalOrigin = NominalOrigin { a: 0xece432eb6cd1cb47, b: 0x820b6b8934917df1 }
 pub const STD_SYNC_ATOMIC_ORIGIN: NominalOrigin = NominalOrigin { a: 0x0ea2356c6adc2341, b: 0x6f208c2875d9a4cc }
 pub const STD_SYNC_SHARED_ORIGIN: NominalOrigin = NominalOrigin { a: 0x528c47cd32edc32d, b: 0xa8735a3f40654627 }
+pub const STD_SYNC_IDENTITY_ORIGIN: NominalOrigin = NominalOrigin { a: 0xaf74dc6f7e88aa9f, b: 0xd8e64015b3607e92 }
 pub const STD_SYNC_CHANNEL_ORIGIN: NominalOrigin = NominalOrigin { a: 0xa42072d70b085f90, b: 0x9fae51e04bd312f2 }
 pub const STD_SYNC_SINK_ORIGIN: NominalOrigin = NominalOrigin { a: 0xe52cb59aa853c587, b: 0x66daf344af7493ff }
 pub const STD_SYNC_RECEIVER_ORIGIN: NominalOrigin = NominalOrigin { a: 0x8cc92e57c8769069, b: 0x6ef8903d59e83b44 }

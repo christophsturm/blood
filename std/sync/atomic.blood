@@ -34,6 +34,25 @@ pub fn next_unique_id() -> u64 {
     std.rt.atomic_fetch_add_at<u64>(std.rt.root_at(std.rt.ROOT_UNIQUE_ID), 1u64, Ordering.Relaxed) + 1u64
 }
 
+/// An opaque identity for distinguishing instances, including handles that outlive a provider.
+/// Copies compare equal. An isolated test can compare identities without observing the process
+/// counter, since the VM gives each run its own runtime root.
+@derive(Copy)
+pub struct Identity { priv raw: u64 }
+
+/// Draws a non-zero identity from [[next_unique_id]], with the same 64-bit wrap limit.
+pub fn Identity.fresh() -> Identity {
+    let id = next_unique_id()
+    Identity { raw: if id == 0 { next_unique_id() } else { id } }
+}
+
+impl std.Eq for Identity {
+    fn eq(a: Self, b: Self) -> bool { a.raw == b.raw }
+}
+
+/// Exposes the process counter value for diagnostics. Tests that read it are uncached.
+pub fn Identity.id(identity: Identity) -> u64 { identity.raw }
+
 /// Returns this runtime root's once-latched non-zero 64-bit seed, atomically storing `initial | 1`
 /// on the first call and returning the latched value on every subsequent call.
 pub fn latch_process_seed(initial: u64) -> u64 {

@@ -91,6 +91,8 @@ pub fn main() fails { http.ClientError, std.sys.IoError } {
 - **Redirects and retries:** `ClientFetch` is single-hop. `execute_with_redirects` (`RedirectConfig`: `301`/`302`/`303`/`307`/`308`, default `max_redirects` 10, `strip_sensitive_cross_origin: true`, `allow_https_downgrade: false` failing `RequestError.Downgrade`, rewriting `303` and `301`/`302` `POST` to `GET` without body or representation headers), `execute_with_retry` (`RetryConfig` over `pkg/schedule`: idempotent methods on `408`/`425`/`429`/`500`/`502`/`503`/`504`, `retry_non_idempotent: true` to widen, `Retry-After`) and `execute_with_retry_and_redirects`.
 - **Streaming:** `http.client.HttpStream` streams HTTP/1.1 bodies and WHATWG §9.2.6 SSE over `http.Tls` or plain TCP `std.os.Fd`, with per-phase deadlines, task-scope cancellation and optional `std.tasks.CancelToken` abort. `StreamConfig.max_body_bytes` defaults to `None`; close linear streams with `defer http.client.HttpStream.close(move s)`.
 
+Each `http.Client.Stub` or `http.Call.Loopback` instance owns its body handles. Nested and sequential providers reject each other's handles even when the slot and generation match. Custom providers can call `http.next_client_issuer()` once per instance and pass that capability to `BodyHandle.mint`, `parts` and `unpack`. Comparing capabilities uses opaque `std.sync.Identity` values and permits caching in isolated tests. Reading `BodyMintCap.id()` or `http.ClientStubCtrl.issuer_id()` observes the process counter and keeps the test uncached.
+
 ## HTTP/1.1 server
 
 Write the API as a `service`. `@derive(http.Api)` generates its router and a typed client, and a layer answers the calls. This program keeps notes in memory:
