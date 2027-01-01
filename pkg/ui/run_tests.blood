@@ -80,7 +80,8 @@ priv fn host_ev(kind: u32, a: i32, t_ns: u64) -> ui.engine.HostEvent {
 
 test "Scene.step_with and input_with work with plain top-level fns and no App impl" {
     let st = Counter {}
-    let w = ui.Scene.open<Msg>(64u64, 320.0, 200.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<Msg> = h.scene(64, 320.0, 200.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -356,7 +357,8 @@ priv fn on_form(mut s: FormState, move msg: FormMsg, move cmds: ui.Cmds<FormMsg>
 
 test "Scene.edit_field_with and input_with drive text fields without App impl" {
     let st = FormState {}
-    let w = ui.Scene.open<FormMsg>(64u64, 320.0, 160.0)
+    let h = ui.Headless.new()
+    let w: ui.Scene<FormMsg> = h.scene(64, 320.0, 160.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -417,6 +419,33 @@ priv fn warm_step_capturing(mut w: ui.Scene<Msg>, st: Counter, mut sh: ui.FakeSh
             v.end(move g)
         })
     }
+}
+
+test "headless tape replay agrees across scenes, callbacks and App implementations" {
+    let h = ui.Headless.new()
+    let a: ui.Scene<Msg> = h.scene(32, 320.0, 200.0)
+    let b: ui.Scene<Msg> = h.scene(32, 320.0, 200.0)
+    let left = ui.FakeShell {}
+    let right = ui.FakeShell {}
+    let s = Counter {}
+    let app = TraitCounter {}
+    let tape = ui.Tape { steps: [
+        .Tick { now_ns: 0 },
+        .Activate { id: ui.key("root").child("inc") },
+        .Key { key: .Space },
+        .Resize { width: 280.0, height: 160.0 },
+    ] }
+    let text = ui.TestText.default_fractional()
+    let x = tape.replay_with(mut a, mut s, mut left, text, draw_counter, on_counter)
+    let y = tape.replay(mut b, mut app, mut right, text)
+    assert s.n == 2
+    assert app.inner.n == s.n
+    assert x.kinds == y.kinds
+    assert x.a11y == y.a11y
+    assert x.a11y[0] > 0
+    assert x.allocs.is_empty()
+    assert y.allocs.is_empty()
+    assert left.presented == right.presented
 }
 
 test "Tape.run_with and warm step_with/input_with/dispatch_with allocate zero heap bytes" {
