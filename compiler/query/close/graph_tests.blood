@@ -994,7 +994,9 @@ test "q_close: verified sync boundaries drop to TargetPure and preserve digest a
     ))
 
     let cands = sync_boundary_candidates(units.view_of(), sums)
-    let bounds = verify_sync_boundaries(cands.view_of(), units.view_of(), sums)
+    let reads = TsfReads {}
+    let bounds = verify_sync_boundaries(mut reads, cands.view_of(), units.view_of(), sums)?
+    assert reads.observed == 0
     assert bounds.sync_nodes.contains(.Member { def: b_lin })
 
     let roots = RootSpec.Tests { tests: [t_ok, t_rd, t_host, t_sbx] }
@@ -1033,7 +1035,9 @@ priv fn qc_sync_child_ok(row: DevRow, sum: UnitSummary) -> bool {
     ))
     sums.insert(.Member { def: k_lin }, sum.clone())
     let cands = sync_boundary_candidates(units.view_of(), sums)
-    !verify_sync_boundaries(cands.view_of(), units.view_of(), sums).sync_nodes.is_empty()
+    let reads = TsfReads {}
+    let bounds = verify_sync_boundaries(mut reads, cands.view_of(), units.view_of(), sums) ?? return false
+    !bounds.sync_nodes.is_empty()
 }
 
 test "q_close: verify_sync_boundaries rejects unsafe sub-cones and unapproved stops" {
@@ -1091,22 +1095,23 @@ test "q_close: verify_sync_boundaries rejects unsafe sub-cones and unapproved st
     ))
     let u1: Vec<DevRow> = [base_b.clone()]
     let bc: [CloseNode] = [.Member { def: b_lin }]
-    assert verify_sync_boundaries(bc, u1.view_of(), rt_sums).sync_nodes.is_empty()
+    let reads = TsfReads {}
+    assert verify_sync_boundaries(mut reads, bc, u1.view_of(), rt_sums)?.sync_nodes.is_empty()
 
     let miss_sums = Map.new<CloseNode, UnitSummary>()
     miss_sums.insert(.Member { def: b_lin }, qc_sym_summary(
         b_id, 10, SYNC_BOUNDARY_FLAGS, [.Concrete { def: k_lin }],
     ))
-    assert verify_sync_boundaries(bc, u1.view_of(), miss_sums).sync_nodes.is_empty()
+    assert verify_sync_boundaries(mut reads, bc, u1.view_of(), miss_sums)?.sync_nodes.is_empty()
     miss_sums.insert(.Member { def: k_lin }, qc_summary(11, 0u8, 11, 0u8, [], [], []))
-    assert verify_sync_boundaries(bc, u1.view_of(), miss_sums).sync_nodes.is_empty()
+    assert verify_sync_boundaries(mut reads, bc, u1.view_of(), miss_sums)?.sync_nodes.is_empty()
 
     let c_sums = Map.new<CloseNode, UnitSummary>()
     c_sums.insert(
         .Member { def: b_lin }, qc_sym_summary(b_id, 12, SYNC_BOUNDARY_FLAGS, [], [k_lin]),
     )
     c_sums.insert(.Member { def: k_lin }, qc_summary(13, 0u8, 13, UNIT_FLAG_PROCESS, [], [], []))
-    assert verify_sync_boundaries(bc, u1.view_of(), c_sums).sync_nodes.is_empty()
+    assert verify_sync_boundaries(mut reads, bc, u1.view_of(), c_sums)?.sync_nodes.is_empty()
 
     let no_eb = Map.new<CloseNode, UnitSummary>()
     no_eb.insert(.Member { def: b_lin }, qc_sym_summary(b_id, 14, UNIT_FLAG_PROCESS, []))

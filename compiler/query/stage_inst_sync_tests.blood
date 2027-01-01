@@ -69,10 +69,10 @@ priv fn sis_fn(
     f
 }
 
-test "AUDITED_SYNC_BOUNDARY_STD labels exist as non-intrinsic fns in std.sync" {
+test "AUDITED_SYNC_BOUNDARY_STD labels exist as non-intrinsic fns in std" {
     let found = Set.new<str>()
     provide { std.sys.SystemFs } {
-        for rel in ["std/sync/shared.blood", "std/sync/atomic.blood"] {
+        for rel in ["std/sync/shared.blood", "std/sync/atomic.blood", "std/tasks.blood"] {
             let path = for prefix in ["", "../", "../../"] {
                 let cand = "$prefix$rel"
                 if std.sys.Fs.exists(cand) ?? false { break cand }

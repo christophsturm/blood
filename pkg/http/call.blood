@@ -105,9 +105,17 @@ pub layer http.Call.FromClient: Call needs { Client } {
     }
 }
 
-priv fn loopback_shutdown(move store: std.sync.Mutex<http.internal.BodySlotTable>) {
-    let st = std.sync.Mutex.into_inner<http.internal.BodySlotTable>(move store)
-    http.internal.body_slots_wipe(mut st)
+priv struct LoopbackState {
+    priv router: Option<Router> = .None
+    priv bodies: http.internal.BodySlotTable = http.internal.body_slots_new()
+}
+
+priv fn loopback_shutdown(store: std.sync.Shared<std.sync.Mutex<LoopbackState>>) {
+    store.with_mutex { mut st => http.internal.body_slots_wipe(mut st.bodies) }
+}
+
+priv fn loopback_cap(store: std.sync.Shared<std.sync.Mutex<LoopbackState>>) -> BodyMintCap {
+    store.with_mutex { mut st => http.internal.body_slots_cap(st.bodies) }
 }
 
 priv fn loopback_push_body(mut dst: std.bytes.Bytes, body: ClientBody) {
@@ -119,18 +127,18 @@ priv fn loopback_push_body(mut dst: std.bytes.Bytes, body: ClientBody) {
     }
 }
 
-// Releases `cache` before callers invoke `App.handle` so nested loopback calls cannot deadlock.
+// Neither App.routes nor App.handle may run while holding the provider lock.
 priv fn loopback_resolve_router(
-    cache: std.sync.Shared<std.sync.Mutex<Option<Router>>>,
+    store: std.sync.Shared<std.sync.Mutex<LoopbackState>>,
     method: Method,
     url: str,
 ) -> Router needs { App } fails { ClientError } {
     let existing: Option<Router> = Option.None
-    std.sync.Shared.with_mutex<Option<Router>, ()>(cache, |mut slot: Option<Router>| {
-        if slot is .Some(r) {
+    store.with_mutex { mut st =>
+        if st.router is .Some(r) {
             existing = Option.Some(r.clone())
         }
-    })
+    }
     if existing is .Some(r) {
         return r
     }
@@ -146,9 +154,7 @@ priv fn loopback_resolve_router(
             }
         },
     }
-    std.sync.Shared.with_mutex<Option<Router>, ()>(cache, |mut slot: Option<Router>| {
-        slot = Option.Some(compiled.clone())
-    })
+    store.with_mutex { mut st => st.router = .Some(compiled.clone()) }
     compiled
 }
 
@@ -230,10 +236,9 @@ priv fn loopback_drive(
 /// (1 MiB body, 8 KiB head), ignores `req.timeout`, and stamps the deterministic fixed `Date`
 /// from the in-memory testkit clock (so callers need no `Clock` service).
 pub layer http.Call.Loopback: Call needs { App } {
-    let store: std.sync.Mutex<http.internal.BodySlotTable> = std.sync.Mutex.new<http.internal.BodySlotTable>(http.internal.body_slots_new())
-    let router_cache: std.sync.Shared<std.sync.Mutex<Option<Router>>> =
-        std.sync.Shared.new_mutex<Option<Router>>(Option.None)
-    defer loopback_shutdown(move store)
+    let store: std.sync.Shared<std.sync.Mutex<LoopbackState>> =
+        std.sync.Shared.new_mutex<LoopbackState>(LoopbackState {})
+    defer loopback_shutdown(store)
 
     fn open(req: ClientRequest) -> OpenedResponse fails { ClientError } {
         client_fetch_check_cancel(req.method, req.url)?
@@ -259,7 +264,7 @@ pub layer http.Call.Loopback: Call needs { App } {
         }
         defer std.text.zeroize(mut wire_head)
         let router: Router = try {
-            loopback_resolve_router(router_cache, req.method, req.url)?
+            loopback_resolve_router(store, req.method, req.url)?
         } catch {
             err => {
                 client_fetch_check_cancel(req.method, req.url)?
@@ -290,9 +295,9 @@ pub layer http.Call.Loopback: Call needs { App } {
             },
         }
         let alloc: Option<(BodyMintCap, u32, u32)> = Option.None
-        std.sync.Mutex.with<http.internal.BodySlotTable, ()>(store, |mut st: http.internal.BodySlotTable| {
-            alloc = http.internal.body_slots_alloc(mut st, req.method, req.url, move reply_body)
-        })
+        store.with_mutex { mut st =>
+            alloc = http.internal.body_slots_alloc(mut st.bodies, req.method, req.url, move reply_body)
+        }
         match alloc {
             .Some((cap, slot, gen)) =>
                 OpenedResponse.new(status, move resp_headers, BodyHandle.mint(cap, slot, gen)),
@@ -677,14 +682,11 @@ priv fn loopback_too_large_error(method: Method, url: str, big: BodyTooLarge) ->
 }
 
 priv fn loopback_read_handle(
-    store: std.sync.Mutex<http.internal.BodySlotTable>,
+    store: std.sync.Shared<std.sync.Mutex<LoopbackState>>,
     handle: BodyHandle,
     max_bytes: u64,
 ) -> ClientBodyChunk fails { ClientError } {
-    let cap: BodyMintCap = std.sync.Mutex.with<http.internal.BodySlotTable, BodyMintCap>(
-        store,
-        |mut st: http.internal.BodySlotTable| -> BodyMintCap { http.internal.body_slots_cap(st) },
-    )
+    let cap = loopback_cap(store)
     let .Some((slot, gen)) = BodyHandle.parts(cap, handle) else {
         client_fetch_check_cancel(Method.Get, "")?
         fail invalid_body_handle_error(Method.Get, "", "body handle belongs to a different http.Client provider")
@@ -693,9 +695,9 @@ priv fn loopback_read_handle(
     let outcome: Result<ClientBodyChunk, ClientError> = Result<ClientBodyChunk, ClientError>.Ok {
         value: ClientBodyChunk { data: [], done: true },
     }
-    std.sync.Mutex.with<http.internal.BodySlotTable, ()>(store, |mut st: http.internal.BodySlotTable| {
-        outcome = http.internal.body_slots_read_checked(mut st, .Some(cap), slot, gen, max_bytes, cancelled)
-    })
+    store.with_mutex { mut st =>
+        outcome = http.internal.body_slots_read_checked(mut st.bodies, .Some(cap), slot, gen, max_bytes, cancelled)
+    }
     match outcome {
         .Ok(value) => value,
         .Err(error) => fail error,
@@ -703,20 +705,17 @@ priv fn loopback_read_handle(
 }
 
 priv fn loopback_close_handle(
-    store: std.sync.Mutex<http.internal.BodySlotTable>,
+    store: std.sync.Shared<std.sync.Mutex<LoopbackState>>,
     move handle: BodyHandle,
 ) fails { ClientError } {
-    let cap: BodyMintCap = std.sync.Mutex.with<http.internal.BodySlotTable, BodyMintCap>(
-        store,
-        |mut st: http.internal.BodySlotTable| -> BodyMintCap { http.internal.body_slots_cap(st) },
-    )
+    let cap = loopback_cap(store)
     let .Some((slot, gen)) = BodyHandle.unpack(cap, move handle) else {
         fail invalid_body_handle_error(Method.Get, "", "body handle belongs to a different http.Client provider")
     }
     let err_opt: Option<ClientError> = Option.None
-    std.sync.Mutex.with<http.internal.BodySlotTable, ()>(store, |mut st: http.internal.BodySlotTable| {
-        err_opt = http.internal.body_slots_close_checked(mut st, .Some(cap), slot, gen)
-    })
+    store.with_mutex { mut st =>
+        err_opt = http.internal.body_slots_close_checked(mut st.bodies, .Some(cap), slot, gen)
+    }
     match err_opt {
         .None => (),
         .Some(err) => fail err,

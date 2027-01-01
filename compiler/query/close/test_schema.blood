@@ -14,8 +14,9 @@ pub enum TestPurity { Pure, Impure }
 /// and ABI match; retires when `@intrinsic("buf_cap")` lands after a future seed bump, #8953), the
 /// VM-intercepted string allocators (`std.rt.str_with_capacity`, `std.rt.str_reserve`), and the
 /// temporary BIR-op-verified `AUDITED_ENGINE_BOUND_STD` (with its exact guarded `RunDependent`
-/// edges) and sub-cone-verified `AUDITED_SYNC_BOUNDARY_STD` (shared mutexes and opaque identities) tables
-/// in `closed_bundle.blood` (retire once a `PackageTrust.Std` engine-bound marker and `is_vm`
+/// edges) and sub-cone-verified `AUDITED_SYNC_BOUNDARY_STD` (shared mutexes, opaque identities and
+/// scope cancellation reads) tables in `closed_bundle.blood` (retire once a `PackageTrust.Std`
+/// engine-bound marker and `is_vm`
 /// intrinsic land after a seed bump, #8953, #3015).
 @derive(Eq, std.Hash, bind.Pack, Copy)
 pub enum TestTier {

@@ -1674,6 +1674,23 @@ priv fn inst_engine_bound_ops_ok(ops: EngineBoundOps, f: compiler.BirFunction) -
     true
 }
 
+/// Only the entry check `steps() != 0` may observe the VM counter. Its true arm must immediately
+/// return a constant before any native TLS or cancellation cell can be read.
+priv fn inst_scope_guard(f: compiler.BirFunction) -> bool {
+    if !f.params.is_empty() || f.fails is .Some || f.budget is .Some || !f.wired.is_empty()
+        || f.blocks.is_empty() { return false }
+    let entry = f.blocks[0]
+    if entry.insts.len() != 3 { return false }
+    let .PerfCounter { dst: steps, counter: .Steps } = entry.insts[0].op else { return false }
+    let .Const { dst: zero, value: .Scalar { scalar: .U64, bits: 0 } } = entry.insts[1].op else { return false }
+    let .Binary { op: .Ne, dst, lhs, rhs, .. } = entry.insts[2].op else { return false }
+    let .Branch { cond, then_bb, .. } = entry.term else { return false }
+    if lhs != steps || rhs != zero || cond != dst || then_bb.to_u64() >= f.blocks.len() { return false }
+    let vm = f.blocks[then_bb.to_u64()]
+    vm.insts.len() == 1 && vm.insts[0].op is .LoadConstDef { dst: result, .. }
+        && vm.term is .Return { value, .. } && value == result
+}
+
 /// Whether `f` satisfies the strict BIR-op profile of an `AUDITED_SYNC_BOUNDARY_STD` entry: no
 /// `@export`, no declared `needs`, no `.Interrupt` terminator, no `.CCall` or closure/indirect-call
 /// op (`.CallFn`, `.MakeFn`, `.MakeStackFn`), and only the nondeterministic ops listed by `ops`.
@@ -1681,6 +1698,7 @@ priv fn inst_engine_bound_ops_ok(ops: EngineBoundOps, f: compiler.BirFunction) -
 priv fn inst_sync_boundary_ops_ok(ops: SyncBoundaryOps, f: compiler.BirFunction) -> bool {
     if f.export_name is .Some(_) || f.needs.len() != 0 { return false }
     if ops is .Identity { return inst_identity_draw(f) }
+    if ops is .Scope && !inst_scope_guard(f) { return false }
     for block in f.blocks {
         if block.term is .Interrupt { return false }
         for inst in block.insts {
@@ -1688,6 +1706,7 @@ priv fn inst_sync_boundary_ops_ok(ops: SyncBoundaryOps, f: compiler.BirFunction)
             if !inst_bir_op_nondet(inst.op) { continue }
             let ok = match ops {
                 .Deterministic | .Identity => false
+                .Scope => block.id == 0 && inst.op is .PerfCounter { counter: .Steps, .. }
                 .CellStore => inst.op is .CellStore
                 .Enter => inst.op is .CellLoad | .AtomicAddr
                 .Leave => inst.op is .CellLoad | .CellStore
