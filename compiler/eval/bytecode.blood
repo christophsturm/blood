@@ -116,6 +116,7 @@ pub struct ByteCode {
     priv fiber_ops: Vec<Option<FiberOp>> = [],
     priv tape_pick: Option<u32> = .None,
     priv cstr_ops: VmCStrOps = VmCStrOps {},
+    priv str_clear: Option<u32> = .None,
     priv diag_write: Option<u32> = .None,
     priv vec_caps: Vec<u32> = [],
     priv fibers_ready: bool = false,

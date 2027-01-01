@@ -12,7 +12,7 @@ pub enum TestPurity { Pure, Impure }
 /// the `Cap` a row's services declare, and `Layer.ambient_caps`), never from an unverified name
 /// list. The authenticated trusted-`std` exceptions are the temporary `std.Vec.cap` rule (symbol
 /// and ABI match; retires when `@intrinsic("buf_cap")` lands after a future seed bump, #8953), the
-/// VM-intercepted string allocators (`std.rt.str_with_capacity`, `std.rt.str_reserve`), and the
+/// VM-intercepted string capacity operations (`str_with_capacity`, `str_reserve`, `str_clear`), and the
 /// temporary BIR-op-verified `AUDITED_ENGINE_BOUND_STD` (with its exact guarded `RunDependent`
 /// edges) and sub-cone-verified `AUDITED_SYNC_BOUNDARY_STD` (`Shared<Mutex<T>>` lifecycle) tables
 /// in `closed_bundle.blood` (retire once a `PackageTrust.Std` engine-bound marker and `is_vm`
@@ -24,7 +24,7 @@ pub enum TestTier {
     Pure
     /// Tier 1: deterministic and capable of no ambient capability, but it reads the target
     /// (`size_of`, `align_of`, `target_linux`) or an audited engine-bound trusted-`std` routine
-    /// (`std.Vec.cap`, `std.rt.str_with_capacity` / `str_reserve`, `std.slice.sort_unstable`,
+    /// (`std.Vec.cap`, string capacity operations, `std.slice.sort_unstable`,
     /// `std.rt.borrow_backing_slice`, or audited monomorphic string-spare / zeroize wrappers; no
     /// cutover): cached per target, engine, and runtime env.
     TargetPure

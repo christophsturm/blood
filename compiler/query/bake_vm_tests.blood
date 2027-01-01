@@ -170,9 +170,16 @@ pub fn str_with_capacity(cap: u64, site: u64) -> str {
 pub fn str_reserve(mut s: str, spare: u64, site: u64) {
     let _ = str_rt()
 }
+pub fn str_clear(mut s: str) {
+    let _ = str_rt()
+}
+priv fn push(mut s: str, suffix: str) = @intrinsic("str_push")
 fn build() -> str {
     let s = str_with_capacity(32, 0)
     str_reserve(mut s, 64, 0)
+    push(mut s, "before")
+    str_clear(mut s)
+    push(mut s, "after")
     s
 }
 pub const C: str = build()
