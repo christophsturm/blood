@@ -1,8 +1,30 @@
-/// Regression tests for `pkg_external_dir` fast-path equivalence and zero-allocation rejections.
+/// Regression tests for workspace authority and external package paths.
 namespace blood.drive_core
 
 priv fn pkg_caps_gate(found: Vec<PkgFound>) -> () fails { blood.drive.ManifestRefusal } {
     pkg_caps_gate_with(found, [], pkg_derived_caps(), PackageLock {})?
+}
+
+test "compiler trust accepts local compiler members and only exact external mounts" {
+    let local = blood.PkgMeta {
+        root: "compiler/ir", id: blood.PackageId.of_root("compiler/ir"), name: "blood.ir",
+        trust: .Compiler, allow_ffi: false, entry: "",
+    }
+    assert local.is_vouched_compiler() && pkg_has_compiler_trust(local)
+    let root = ".blood/pkgs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let tool = blood.PkgMeta {
+        root: root.clone(), id: blood.PackageId.of_root(root), name: "blood", is_external: true, ..local.clone()
+    }
+    assert !tool.is_vouched_compiler() && pkg_has_compiler_trust(tool)
+    assert !pkg_has_compiler_trust(blood.PkgMeta { is_external: false, ..tool.clone() })
+    let upper = ".blood/pkgs/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    for path in ["compiler", "compiler/ir", ".blood/pkgs/abc", "$root/", "$root/src", "$root/..", upper] {
+        let fake = blood.PkgMeta { root: path.clone(), id: blood.PackageId.of_root(path), ..tool.clone() }
+        assert pkg_is_external_user(fake)
+    }
+    assert pkg_is_external_user(blood.PkgMeta { is_root: true, ..tool.clone() })
+    assert pkg_is_external_user(blood.PkgMeta { allow_ffi: true, ..tool.clone() })
+    assert pkg_is_external_user(blood.PkgMeta { trust: .User, ..tool.clone() })
 }
 
 test "pkg_external_dir matches folded spellings across traversal, case, and root forms" {

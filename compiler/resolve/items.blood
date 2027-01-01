@@ -22,17 +22,17 @@ pub fn item_kind(mut c: Ctx, written: blood.SurfaceItem) -> blood.DefKind fails 
 }
 
 /// Owned entry point for cached session resolution so `written` moves into `schema_item`.
-priv fn item_kind_owned(mut c: Ctx, move written: blood.SurfaceItem) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+priv fn item_kind_owned(mut c: Ctx, move written: blood.SurfaceItem, missing_std: Option<MissingStdBody>) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
     item_check_copy(c, written)?
     item_check_type_name(c, written)?
     let copy_at: Option<blood.TextSpan> = nominal_copy_attr(c, written)
     let derives: Vec<blood.Hash> = []
     let schema: blood.SurfaceItem = schema_item(c, move written, mut derives)?
     c.derive_targets = move derives
-    item_kind_after(mut c, copy_at, move schema)?
+    item_kind_after(mut c, copy_at, move schema, missing_std)?
 }
 
-priv fn item_kind_after(mut c: Ctx, copy_at: Option<blood.TextSpan>, move schema: blood.SurfaceItem) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+priv fn item_kind_after(mut c: Ctx, copy_at: Option<blood.TextSpan>, move schema: blood.SurfaceItem, missing_std: Option<MissingStdBody> = .None) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
     self_identity(mut c, schema)
     let it: blood.SurfaceItem = item_take_lang(mut c, move schema)?
     if !c.priv_self_ready {
@@ -114,7 +114,16 @@ priv fn item_kind_after(mut c: Ctx, copy_at: Option<blood.TextSpan>, move schema
         }
         blood.SurfaceItemKind.Fn { generics, params, ret, needs_row, fails_row, body } => {
             let sig = FnSigParts { generics: item_generics(mut c, generics)?, params: params.clone(), ret, needs_row: needs_row.clone(), fails_row: fails_row.clone() }
-            blood.DefKind.Fn { func: item_fn_with(mut c, it, sig, body, Scope {}, ExportPolicy.Allowed)? }
+            if missing_std is .Some(miss) {
+                let h = item_fn_head_owned(mut c, it, move sig, Scope {}, .Allowed)?
+                let e = reserve_expr_at(mut c, miss.span.lo, miss.span.hi)
+                fill_expr(mut c, e, .Lit { lit: .Unit })
+                add_open(mut c, .MissingStd { expr: e.id.to_u32(), name: miss.name.clone() })
+                h.func.body = e
+                blood.DefKind.Fn { func: h.func }
+            } else {
+                blood.DefKind.Fn { func: item_fn_with(mut c, it, sig, body, Scope {}, ExportPolicy.Allowed)? }
+            }
         }
         blood.SurfaceItemKind.Sig { generics, params, ret, needs_row, fails_row } => if it.intrinsic is Option.Some { value: op } {
             c.allow_self = true

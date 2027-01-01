@@ -236,7 +236,7 @@ priv fn body_binding_is_trusted_bridge<R: blood_core.Reads + FrontReads>(mut ctx
     if full.starts_with("std.") {
         name.pkg == "std" && FrontReads.pkg_meta(mut ctx, "std")? is .Some(m) && m.trust is .Std
     } else {
-        name.pkg != "" && FrontReads.pkg_meta(mut ctx, name.pkg)? is .Some(m) && m.is_vouched_compiler()
+        name.pkg != "" && FrontReads.pkg_meta(mut ctx, name.pkg)? is .Some(m) && blood.drive_core.pkg_has_compiler_trust(m)
     }
 }
 
@@ -539,7 +539,7 @@ priv fn body_package_grant<R: blood_core.Reads + FrontReads>(
 ) -> PackageGrant fails { blood_core.ReadFault } {
     if package_cache.get_cloned_str(package) is .Some(cached) { return cached }
     let grant: PackageGrant = match FrontReads.pkg_meta(mut ctx, package)? {
-        .Some(meta) => if meta.is_external_user() {
+        .Some(meta) => if blood.drive_core.pkg_is_external_user(meta) {
             .External(entry_root_ceiling(.Some(meta)))
         } else if is_vouched_std_meta(package, .Some(meta)) {
             .VouchedStd

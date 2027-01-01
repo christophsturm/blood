@@ -474,7 +474,7 @@ priv fn lint_k2_symbol_candidate(decls: [V2Decl], raw: str) -> bool {
 /// remain in `paths`). Returns `Full` as soon as any target must be resolved as a symbol, and
 /// `Missing` when an explicit file, directory, package target (including one with no observed
 /// files), or `.blood` operand (when `decls` is non-empty) matches nothing. For a symbol
-/// pre-check only, include possible matches from the on-demand package. The report still
+/// pre-check only, include possible matches from on-demand packages. The report still
 /// resolves the exact symbol using the full catalog.
 priv fn lint_k2_target_paths(
     targets: Vec<str>,
@@ -483,7 +483,7 @@ priv fn lint_k2_target_paths(
     decls: [V2Decl],
     program: blood.drive_core.PkgProgram,
     fmt: blood.diag.RenderFormat,
-    symbol_package: Option<str> = .None,
+    symbol_packages: Vec<str> = [],
 ) -> LintTargets {
     let paths = Set.new<str>()
     let seen_dirs = Set.new<str>()
@@ -529,9 +529,9 @@ priv fn lint_k2_target_paths(
                     let err = blood.diag.render_store_error(.NotFound { what: raw.clone() }, fmt)
                     return .Missing(err)
                 }
-                let .Some(pkg) = symbol_package else { return .Full }
+                if symbol_packages.is_empty() { return .Full }
                 for i in 0..decls.len() {
-                    if decls[i].name.pkg == pkg && lint_k2_symbol_candidate(decls[i..i+1], raw) {
+                    if symbol_packages.contains(decls[i].name.pkg) && lint_k2_symbol_candidate(decls[i..i+1], raw) {
                         let _ = paths.insert_str_view(decls[i].path)
                     }
                 }

@@ -2508,7 +2508,8 @@ Package {
         let program = pkg_discover(mut disk, dir)?
         assert program.pkgs.len() == 3
         let tool = program.pkgs[1]
-        assert tool.is_external && !tool.is_root && tool.is_vouched_compiler()
+        assert tool.is_external && !tool.is_root && pkg_has_compiler_trust(tool)
+        assert !pkg_is_external_user(tool) && pkg_is_external_user(program.pkgs[2])
         assert !tool.allow_ffi && tool.allow_ffi_deps.is_empty()
         assert tool.deps == ["diff"]
         assert program.pkgs[2].trust is .User && program.pkgs[2].allow_ffi

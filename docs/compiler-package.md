@@ -59,6 +59,8 @@ for all direct stable dependencies together. Commit `package.lock`. Fetch and bu
 its exact commits. After fetching, `blood pkg fetch --offline` verifies the cache.
 
 The parser uses the build toolchain's `std`. Bare check and lint check compiler bodies
-on demand. A release must support the language and standard library APIs it uses.
-For example, the v0.0.30 parser works with a newer `std.meta.PatNode.Typed`, but some
-pattern APIs fail exhaustive matching. `blood check blood` checks the whole dependency.
+on demand, including direct dependencies used only by the compiler. Shared dependencies
+stay eager. A missing `std` name in a released compiler function body fails when that
+function is checked. Headers and ordinary packages still resolve eagerly. For example,
+the v0.0.30 parser works after the `std.tasks.PoolTasks` rename, but functions using
+that name fail. Use `blood check blood` to check the whole dependency.

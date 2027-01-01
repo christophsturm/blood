@@ -709,6 +709,35 @@ test "resolve push_ref_site deduplicates five fields across the 16-entry spill b
     assert c.ref_sites.len() == 3u64 && c.ref_sites_indexed == 0u64 && c.ref_site_index.len() == 0u64
 }
 
+test "only verified compiler function bodies defer missing std names, without retaining partial slots" {
+    let path = ".blood/pkgs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/api.blood"
+    let source = """
+namespace blood
+pub fn use_old() -> u64 { helper(); std.text.REMOVED }
+pub fn typo() -> u64 { absent() }
+pub fn bad_type(x: std.Removed) -> u64 { 7 }
+pub fn good() -> u64 { helper() }
+"""
+    let cases: Vec<(str, blood.PackageTrust)> = [(path.clone(), .Compiler), (path.clone(), .User), ("compiler/api.blood", .Compiler)]
+    for (file, trust) in cases {
+        let s = blood.parse(source)?
+        let snap = DotSnapshot { names: spec_names(["blood.helper"]), path: file.clone(), trust: .Some(trust) }
+        let sess = resolve_session_new(doc_index(s), move snap)
+        let slot: Vec<blood.Surface> = [s]
+        let first = resolve_session_item(mut sess, mut slot, 0)
+        if file == path && trust is .Compiler {
+            let pres = item_out(move first)?
+            assert pres.draft.def.slots.is_empty()
+            assert pres.draft.open.len() == 1
+            assert pres.draft.open[0] is .MissingStd { name, .. } && name == "std.text.REMOVED"
+        } else { assert first is .Rejected }
+        assert resolve_session_item(mut sess, mut slot, 1) is .Rejected
+        assert resolve_session_item(mut sess, mut slot, 2) is .Rejected
+        let good = item_out(resolve_session_item(mut sess, mut slot, 3))?
+        assert !good.draft.open.any({ o => o is .MissingStd }) && good.draft.def.slots.len() == 1
+    }
+}
+
 test "resolve session clears spilled slot and ref_site scratch indexes across items" {
     let names_list: Vec<str> = Vec.new()
     let src: str = "namespace t;\nfn f0() -> u64 { "

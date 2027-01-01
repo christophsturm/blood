@@ -1429,23 +1429,24 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         }
     }
     // A symbol needs the complete catalog for disambiguation, but only its possible
-    // matches in the released compiler should become extra check roots.
+    // matches in on-demand release packages should become extra check roots.
+    let on_demand = match request.scope { .Default(skip) => skip.clone(), _ => [] }
     let check_paths = move site_paths
     let external_target = false
     if !is_bare {
-        for pkg in program.pkgs {
-            if !pkg.is_external || !pkg.is_vouched_compiler() { continue }
-            if !is_scoped && lint_k2_target_paths(targets, root, observed, decls.view_of(), program, fmt, .Some(pkg.name.clone())) is .Paths(selected) {
+        let roots: Vec<str> = [pkg.root.clone() for pkg in program.pkgs if pkg.is_external && on_demand.contains(pkg.name)]
+        if !roots.is_empty() {
+            if !is_scoped && lint_k2_target_paths(targets, root, observed, decls.view_of(), program, fmt, on_demand) is .Paths(selected) {
                 let wanted = move selected.paths
                 for f in program.files {
-                    if !lint_in_dir(f.path, pkg.root) { let _ = wanted.insert_str_view(f.path) }
+                    if !roots.any({ dir => lint_in_dir(f.path, dir) }) { let _ = wanted.insert_str_view(f.path) }
                 }
                 check_paths = .Some(move wanted)
             }
             // A bare seal does not prove explicitly selected release files.
             if exact_seal && check_paths is .Some(paths) {
                 external_target = for path in paths.items_view() {
-                    if lint_in_dir(path, pkg.root) { break true }
+                    if roots.any({ dir => lint_in_dir(path, dir) }) { break true }
                 } else { false }
             }
         }
@@ -1484,7 +1485,6 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         let probe = lint_k2_local_scope(entries.view_of(), sites, decls.view_of(), program, wanted_decl_at.clone(), mounted_std, wanted, cfg.library_skip())
         if probe.eligible { Option.Some(move probe) } else { Option.None }
     } else { Option.None }
-    let on_demand = match request.scope { .Default(skip) => skip.clone(), _ => [] }
     request.scope = match sealed_scope {
         Option.Some(ws) => ws
         Option.None => if local_probe is Option.Some(local) && check_paths is Option.Some(wanted) {

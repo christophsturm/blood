@@ -468,6 +468,7 @@ test "consumer check and lint demand reached compiler bodies and honor explicit 
         b2b_put(dir, "tree/package.blood", "Package { name: \"blood\", trust: .Compiler }\n")
         b2b_put(dir, "tree/api.blood", "namespace blood\npub fn ok() -> u64 { 7 }\n")
         b2b_put(dir, "tree/other.blood", "namespace blood\npub fn incompatible() -> u64 { \"bad\" }\n")
+        b2b_put(dir, "tree/old.blood", "namespace blood\npub fn old() -> u64 { std.text.REMOVED }\n")
         let hex = pkg_tree_at("$dir/tree")?.hex()
         std.sys.Fs.make_dir_all(cache)?
         std.os.rename("$dir/tree", "$cache/$hex")?
@@ -492,6 +493,11 @@ test "consumer check and lint demand reached compiler bodies and honor explicit 
         assert explicit.code != 0 && explicit.text.contains("incompatible")
         let invalid = b2b_lint(app, b2b_inv(db, .Lint { targets: ["blood.incompatible"], fix: .None }), id)
         assert invalid.code != 0 && invalid.text.contains("incompatible")
+        let old = b2b_lint(app, b2b_inv(db, .Lint { targets: ["blood.old"], fix: .None }), id)
+        assert old.code != 0 && old.text.contains("std.text.REMOVED")
+        b2b_put(app, "main.blood", "namespace tool\npub fn main() -> u64 { blood.old() }\n")
+        let missing = b2b_check(app, db, id)
+        assert missing.code != 0 && missing.text.contains("std.text.REMOVED")
         b2b_put(app, "main.blood", "namespace tool\npub fn main() -> u64 { blood.incompatible() }\n")
         let reached = b2b_check(app, db, id)
         assert reached.code != 0 && reached.text.contains("incompatible")

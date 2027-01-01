@@ -165,6 +165,7 @@ priv fn slot_form_encode_cap(sf: SlotForm) -> u64 {
         cap += match o {
             blood.Open.DotCall { member, .. } => 6u64 + bind.varint_len(member.len) + member.len
             blood.Open.Interpolator { tag, .. } => 6u64 + bind.varint_len(tag.len) + tag.len
+            blood.Open.MissingStd { name, .. } => 6u64 + bind.varint_len(name.len) + name.len
             blood.Open.ClosureOpen { open_params, .. } => 7u64 + bind.varint_len(open_params.len()) + open_params.len() * 5u64
             blood.Open.LoopInitType { .. } => 11u64
             blood.Open.LetType { .. }

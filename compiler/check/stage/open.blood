@@ -38,7 +38,7 @@ pub fn stage_open_facts(d: blood.Def, opens: OpenSet) -> Vec<StageOpen> fails { 
             blood.Open.DotCall { expr, member } => { stage_dot_slot(d, expr)?; out.push(StageOpen { expr, member: member.clone() }) }
             blood.Open.ImplicitVariant { expr } => { stage_implicit_slot(d, expr)?; out.push(StageOpen { expr, member: "." }) }
             .LetType | .TypeArgs | .ForType | .ResultType | .PatternRest | .PatternOwner
-            | .Interpolator | .ClosureOpen | .LoopInitType | .BracedEnumInit => ()
+            | .Interpolator | .ClosureOpen | .LoopInitType | .BracedEnumInit | .MissingStd => ()
         }
     }
     out
@@ -217,6 +217,7 @@ pub fn stage_open(env: Env, o: blood.Open, dups: Set<u64>) fails { blood.Rejecte
                 fail agg_not_variant_error(at, variant)
             }
         }
+        .MissingStd { expr, name } => fail reject(.Expr { id: expr }, .UnboundName, [.Word(name.clone())])
         blood.Open.Interpolator { expr, .. } => fail missing(blood.Site.Expr { id: expr }, blood.Construct.Malformed)
     }
 }

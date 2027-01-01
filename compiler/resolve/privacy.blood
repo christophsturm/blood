@@ -215,7 +215,7 @@ pub fn privacy_bare_seals(bare: Vec<blood.BareUse>, env: blood.Sigs) -> Vec<Priv
     out
 }
 
-/// Whether `own` is a load-vouched platform package (`std`, `compiler`, or `compiler/<subpkg>`).
+/// Whether `own` is a load-vouched platform package, including a verified compiler release.
 priv fn privacy_own_platform_vouched(
     pkg: blood.PackageId,
     trust: Option<blood.PackageTrust>,
@@ -223,14 +223,14 @@ priv fn privacy_own_platform_vouched(
 ) -> bool {
     match trust {
         .Some(.Std) => pkg == blood.PackageId.of_root("std")
-        .Some(.Compiler) => meta is .Some(m) && m.id == pkg && m.is_vouched_compiler()
+        .Some(.Compiler) => meta is .Some(m) && m.id == pkg && blood.drive_core.pkg_has_compiler_trust(m)
         _ => false
     }
 }
 
 /// Whether a target row `(pkg, trust)` is a load-vouched platform package. Callers pass `trust`
 /// already validated by `pkg_vouched_trust` / `qt_pkg_trust` (which checks
-/// `PkgMeta.is_vouched_compiler`); the empty-root and `std`-root sentinels are rejected directly
+/// `pkg_has_compiler_trust`); the empty-root and `std`-root sentinels are rejected directly
 /// so neither can borrow `Compiler` trust.
 pub fn privacy_target_platform_vouched(pkg: blood.PackageId, trust: blood.PackageTrust) -> bool {
     match trust {

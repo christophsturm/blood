@@ -1058,6 +1058,20 @@ priv fn pkg_grant_unowned_why(via: Vec<str>, target: view str) -> str {
     "grant for ${target}: via ${std.text.join(via, " -> ")} does not own the locked revision along the chain (selected by another dependency edge)"
 }
 
+/// Check the loader's compiler stamp against its package identity. The IR owns the
+/// local compiler tree check. Only the workspace can validate an external mount.
+pub fn pkg_has_compiler_trust(m: blood.PkgMeta) -> bool {
+    if !m.is_external { return m.is_vouched_compiler() }
+    m.trust is .Compiler && !m.is_root && !m.allow_ffi && m.name == "blood"
+        && m.id == blood.PackageId.of_root(m.root)
+        && pkg_external_split(m.root) is .Some(p) && p.inner is .None
+}
+
+/// Fetched user code stays bounded by the root's grant, including through generated bodies.
+pub fn pkg_is_external_user(m: blood.PkgMeta) -> bool {
+    m.is_external && !pkg_has_compiler_trust(m)
+}
+
 /// A workspace vouches only for local members in their own platform trees. Fetched packages
 /// never vouch for themselves. Only the verified compiler release receives compiler authority.
 priv fn pkg_vouched_trust(f: PkgFound, vouched: bool) -> blood.PackageTrust {

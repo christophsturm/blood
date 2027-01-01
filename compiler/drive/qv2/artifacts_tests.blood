@@ -1,7 +1,7 @@
 /// Driver regressions for root selection (`compiler/drive/qv2/artifacts.blood`).
 namespace blood.drive
 
-test "only verified compiler dependencies leave the default check roots" {
+test "only verified compiler dependencies and their exclusive siblings leave the default check roots" {
     let .Some(dir) = blood.drive_core.pkg_external_key(blood.drive_core.LOCK_H1) else { assert false; return }
     let id = blood.PackageId.of_root(dir)
     let dep = blood.PkgMeta {
@@ -13,6 +13,19 @@ test "only verified compiler dependencies leave the default check roots" {
     let .Default(skipped) = qv2_scope(bare, program, [], .None) else { assert false; return }
     assert skipped == ["blood"]
     assert qv2_scope(Command.Check { names: ["blood"] }, program, [], .None) is .Workspace
+    let sibling = blood.PkgMeta {
+        id: blood.PackageId.of_root("dep"), root: "dep", name: "dep",
+        trust: .User, allow_ffi: false, is_external: true, entry: "",
+    }
+    program.pkgs.push(sibling.clone())
+    program.names.insert(sibling.id, "dep")
+    program.dependencies.push((id, sibling.id))
+    let .Default(private_deps) = qv2_scope(bare, program, [], .None) else { assert false; return }
+    assert private_deps == ["blood", "dep"]
+    assert qv2_scope(Command.Check { names: ["dep"] }, program, [], .None) is .Workspace
+    program.dependencies.push((blood.PackageId.of_root("app"), sibling.id))
+    let .Default(shared) = qv2_scope(bare, program, [], .None) else { assert false; return }
+    assert shared == ["blood"]
     program.pkgs[0].trust = .User
     assert qv2_scope(bare, program, [], .None) is .Workspace
     program.pkgs[0] = blood.PkgMeta {

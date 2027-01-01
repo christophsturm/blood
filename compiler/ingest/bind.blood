@@ -143,7 +143,7 @@ priv fn external_pkg(pkgs: view Vec<blood.PkgMeta>, file: str) -> Option<view bl
 
 /// Only the verified compiler release may own several namespace roots.
 priv fn pkg_ns_owns(pkg: blood.PkgMeta, ns: str) -> bool {
-    if pkg.name == "blood" { return pkg.is_vouched_compiler() && blood.resolve.is_compiler_ns(ns) }
+    if pkg.name == "blood" { return blood.drive_core.pkg_has_compiler_trust(pkg) && blood.resolve.is_compiler_ns(ns) }
     pkg.name != "" && (ns == pkg.name || blood.pkg_name_under(ns, pkg.name))
 }
 
@@ -272,7 +272,7 @@ priv fn external_head_clash_match(pkgs: view Vec<blood.PkgMeta>, file_slot: u64,
         if !pkgs[i].is_external || file_slot == i + 1 { continue }
         if self_ext_name != "" && pkgs[i].name == self_ext_name { continue }
         if !pkg_name_has_head(pkgs[i].name, leaf)
-            && !(blood.resolve.is_compiler_ns(leaf) && pkgs[i].is_vouched_compiler()) { continue }
+            && !(blood.resolve.is_compiler_ns(leaf) && blood.drive_core.pkg_has_compiler_trust(pkgs[i])) { continue }
         let take = match best {
             Option.None => true
             Option.Some(bi) => pkgs[i].name.cmp(pkgs[bi].name) is Ordering.Less
