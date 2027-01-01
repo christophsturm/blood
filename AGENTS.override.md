@@ -102,6 +102,7 @@ Even when asked to file an issue or reply, give Christoph a draft in chat or a l
 | `ui-field-hints` | `ui-integration` | Separate the empty-state hint from the accessible name of ordinary fields | pkg/ui | #533 |
 | `ui-ios-keyboard-traits` | `ui-integration` | Per-field keyboard type, capitalization, correction and Return key | pkg/ui | not filed |
 | `external-compiler-dependency` | `integration` | Verified compiler dependency with stable or exact release selection and on-demand checking | compiler + docs | not filed |
+| `pure-text-clear` | `integration` | Preserve string capacity when evaluating `std.text.clear` in the VM and in constants | compiler + std tests | #9142 |
 
 The integrator registers new branches together on `local` at handoff and updates rows when branches are renamed, filed upstream or dropped. A row stays when its owner starts another fix. Only a tested handoff makes a new commit eligible. Keep changing commit IDs and owner assignments in the batch conversation.
 
