@@ -253,6 +253,7 @@ Run `blood test --json` twice on the test and look for `"cached": true` on the s
 - Several windows, panels and overlays: `ui.app.Runner` in the [`ui.app`](app/) package. Add it with `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. Its `on` takes `mut cmds: ui.Cmds<Msg>` and returns nothing.
 - File dialogs, notifications, the clipboard for files and PNG images, and stored credentials: [`ui.desktop`](desktop/README.md). On Linux it returns `Unsupported`, and Windows has no notifications or stored credentials.
 - Browser: [`ui.web`](web/README.md). Android: [`ui.android`](android/README.md). iOS: `ui.ios.Surface`.
+- For an explicit iOS paste or copy action during `blood_ios_event`, call `ui.engine.host_clipboard_read(handle)` or `ui.engine.host_clipboard_write(handle, text)`. Reads can trigger a system prompt and return `.None` if unavailable. Writing an empty string clears the pasteboard.
 - A terminal pane inside a `ui` window: [`ui.terminal`](terminal/README.md).
 - Terminal apps use the separate [`tui`](../tui/README.md) package.
 

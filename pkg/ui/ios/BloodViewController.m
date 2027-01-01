@@ -490,6 +490,31 @@ uint64_t blood_ui_font_metrics(uint64_t h, float size_pt, uint64_t face, float *
     return 4;
 }
 
+// Explicit clipboard actions only. A probe and its copy can see different
+// contents, so report the current length and never copy a partial string.
+uint64_t blood_ui_clipboard_read(uint64_t h, uint8_t *out, uint64_t cap) {
+    if (!surface(h)) return 0;
+    NSString *text = UIPasteboard.generalPasteboard.string;
+    NSUInteger n = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!out || !n || n > cap) return n;
+    return [text getBytes:out maxLength:n usedLength:NULL encoding:NSUTF8StringEncoding
+                  options:0 range:NSMakeRange(0, text.length) remainingRange:NULL] ? n : 0;
+}
+
+uint64_t blood_ui_clipboard_write(uint64_t h, const uint8_t *text, uint64_t len) {
+    if (!surface(h) || (len && !text)) return 0;
+    UIPasteboard *board = UIPasteboard.generalPasteboard;
+    if (!board) return 0;
+    if (!len) {
+        board.items = @[];
+    } else {
+        NSString *value = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (!value) return 0;
+        board.string = value;
+    }
+    return 1;
+}
+
 // Return 0 so pkg/ui/field/offsets.blood falls back to bidi_offsets over blood_ui_measure_text.
 uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, uint64_t text_len,
                                 float size_pt, uint64_t face, const uint64_t *bytes_ptr,

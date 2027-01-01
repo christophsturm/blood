@@ -527,6 +527,21 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
         g_clear_trap_on_event = false;
         g_trap_code = 0;
     }
+    if (!g_board) {
+        assert(!blood_ui_clipboard_read(h, NULL, 0) && !blood_ui_clipboard_write(h, NULL, 0));
+        g_board = [UIPasteboard new];
+        const uint8_t text[] = "ñ🌱";
+        uint8_t out[6] = {42};
+        assert(!blood_ui_clipboard_read(h, NULL, 0));
+        g_board.string = @"a";
+        assert(blood_ui_clipboard_read(h, NULL, 0) == 1);
+        assert(blood_ui_clipboard_write(h, text, 6));
+        assert(blood_ui_clipboard_read(h, out, 1) == 6 && out[0] == 42);
+        assert(!blood_ui_clipboard_write(h, NULL, 1) && !blood_ui_clipboard_write(h, text, 1));
+        assert(blood_ui_clipboard_read(h, out, 6) == 6 && !memcmp(out, text, 6));
+        assert(blood_ui_clipboard_write(h, NULL, 0) && !g_board.string);
+        g_board.string = @"still here";
+    }
     if (g_ev_count < 64) {
         RecEv *e = &g_evs[g_ev_count++];
         e->kind = k;
@@ -680,6 +695,9 @@ int main(void) {
         [s layoutSubviews];
         assert(g_ev_count == 2 && g_evs[0].kind == Resize &&
                g_evs[1].kind == BLOOD_IOS_EV_ENV);
+        assert(!blood_ui_clipboard_read(s.handle, NULL, 0));
+        assert(!blood_ui_clipboard_write(s.handle, NULL, 0));
+        assert([g_board.string isEqualToString:@"still here"]);
 
         // #513: Dragging (bit 4 = 16) forwards <7pt, >7pt horizontal, and >7pt vertical Move, ending with Up.
         g_ev_count = 0;
