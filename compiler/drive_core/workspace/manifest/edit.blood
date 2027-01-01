@@ -66,7 +66,8 @@ priv fn me_check_dep_spec(dep: DepSpec, at: blood.TextSpan) fails { ManifestErro
         fail ManifestError.WrongShape { at, field: "name", want: "a non-empty dependency name" }
     }
     match dep.source {
-        DepSource.Workspace | DepSource.Blood => ()
+        DepSource.Workspace => ()
+        DepSource.Blood { version } => if version != "" { pkg_check_release(version, at)? }
         DepSource.Path { path } => if path == "" {
             fail ManifestError.WrongShape { at, field: "path", want: "a non-empty local path for a Path dependency" }
         }
@@ -79,7 +80,7 @@ priv fn me_check_dep_spec(dep: DepSpec, at: blood.TextSpan) fails { ManifestErro
 priv fn me_source_eq(a: DepSource, b: DepSource) -> bool {
     match (a, b) {
         (DepSource.Workspace, DepSource.Workspace) => true
-        (DepSource.Blood, DepSource.Blood) => true
+        (DepSource.Blood { version: va }, DepSource.Blood { version: vb }) => va == vb
         (DepSource.Path { path: pa }, DepSource.Path { path: pb }) => pa == pb
         (DepSource.Git { url: ua, rev: ra, tag: ta, branch: ba, version: va, hash: ha, path: pa },
          DepSource.Git { url: ub, rev: rb, tag: tb, branch: bb, version: vb, hash: hb, path: pb }) =>
@@ -103,7 +104,8 @@ pub fn manifest_render_dep(dep: DepSpec) -> str {
     let parts: Vec<str> = ["name: ${blood.print.quoted_item(dep.name)}"]
     match dep.source {
         DepSource.Workspace => ()
-        DepSource.Blood => parts.push("source: .Blood")
+        DepSource.Blood { version } => if version == "" { parts.push("source: .Blood") }
+            else { parts.push("source: .Blood { version: ${blood.print.quoted_item(version)} }") }
         DepSource.Path { path } => {
             let sp: Vec<str> = []
             me_push_str_field(mut sp, "path", path)

@@ -103,6 +103,7 @@ test "slot_codec: slot_form_encode bounds wire size and slot_form_encode_exact m
         blood.Open.ClosureOpen { expr: 10u32, open_params: [0u32, 1u32, 128u32, 16384u32], ret_open: true },
         blood.Open.LoopInitType { expr: 11u32, index: 300u32 },
         .BracedEnumInit { expr: 12 },
+        .MissingStd { expr: 13, name: "std.$long_name" },
     ]
     let dots: Vec<StoredDot> = [
         StoredDot { member: "a", owner: .Nominal { slot: 128u16 }, target_slot: 199u16 },

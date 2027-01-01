@@ -297,17 +297,34 @@ fn qv2_source_request(cmd: Command, root: str) -> blood.emit.SourceRequest needs
     } else { blood.emit.SourceRequest.Traps }
 }
 
-/// A bare check, full load, or `bench` skips `.Std` packages only when they are mounted from an
-/// upstream standard-library store; a local workspace `std/` stays in the proof. Explicit paths
-/// can still select library declarations, and any root may depend on them.
-fn qv2_scope(cmd: Command, program: blood.drive_core.PkgProgram, mounted: Vec<blood.PkgMeta>, upstream: Option<blood_core.ContentDigest>) -> blood.query.QueryScope {
-    if !qv2_skips_mounted_std(cmd) || upstream is .None || mounted.len() == 0 {
-        return .Workspace([])
+/// A release's private dependencies are check roots only when selected or reached. Keep
+/// siblings shared with the consumer eager. This choice never changes a package's trust.
+priv fn is_exclusive_compiler_dep(program: blood.drive_core.PkgProgram, compiler: blood.PackageId, dep: blood.PackageId) -> bool {
+    let owned = false
+    for (owner, target) in program.dependencies {
+        if target != dep { continue }
+        if owner != compiler { return false }
+        owned = true
     }
+    owned
+}
+
+/// Check installed platform libraries and the compiler's exclusive direct dependencies
+/// on demand. Local compiler and std sources and explicitly selected definitions remain roots.
+fn qv2_scope(cmd: Command, program: blood.drive_core.PkgProgram, mounted: Vec<blood.PkgMeta>, upstream: Option<blood_core.ContentDigest>) -> blood.query.QueryScope {
+    if !qv2_skips_mounted_std(cmd) && !(cmd is .Lint) { return .Workspace([]) }
+    let has_std = upstream is .Some && mounted.len() != 0 && qv2_skips_mounted_std(cmd)
+    let compiler: Option<blood.PackageId> = for pkg in program.pkgs {
+        if pkg.is_external && blood.drive_core.pkg_has_compiler_trust(pkg) { break .Some(pkg.id) }
+    } else { .None }
     let skipped: Vec<str> = []
     for pkg in program.pkgs {
-        if pkg.trust is .Std && mounted.contains(pkg) && program.names.get_cloned(pkg.id) is .Some(name) { skipped.push(name) }
+        let release = pkg.is_external && compiler is .Some(id)
+            && (pkg.id == id || is_exclusive_compiler_dep(program, id, pkg.id))
+        if (release || (has_std && pkg.trust is .Std && mounted.contains(pkg)))
+            && program.names.get_cloned(pkg.id) is .Some(name) { skipped.push(name) }
     }
+    if !has_std && skipped.is_empty() { return .Workspace([]) }
     .Default(skipped)
 }
 

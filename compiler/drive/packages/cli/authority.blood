@@ -389,20 +389,20 @@ priv fn pkg_cli_escalation_conflict_why(
 /// satisfied by any `package.blood` or `workspace.blood` edit:
 /// 1. `validate_locked_deps` checks every reachable external parent edge targeting `dep_name`
 ///    (production and test-only) independently without root grants, so any external edge missing a
-///    required capability or `allow_ffi` blocks locking `dep_name` at that authority.
+///    required capability or `allow_ffi` blocks locking `dep_name` at that authority, except for
+///    the release compiler's pure use of an independently approved sibling.
 /// 2. `pkg_edge_authority` derives `LockedDep.caps` and `LockedDep.allow_ffi` strictly from `Dep`
 ///    edges (never root `Grant`s), so when `dep_name` has no direct root `Dep` edge in its scope
-///    (`!has_direct_edge`), any requirement absent from `(locked_caps, locked_ffi)` cannot be
+///    (`!has_direct_edge`), any requirement absent from the lock entry cannot be
 ///    supplied by adding a `Grant`.
 priv fn pkg_cli_check_upstream_authority(
     cache: str,
+    root: blood.drive_core.PackageManifest,
     lock: blood.drive_core.PackageLock,
     selected_found: Vec<blood.drive_core.PkgFound>,
     local_members: Vec<blood.drive_core.PkgFound>,
-    dep_name: str,
+    locked: blood.drive_core.LockedDep,
     has_direct_edge: bool,
-    locked_caps: Vec<blood.drive_core.Cap>,
-    locked_ffi: bool,
     req_caps: Vec<blood.drive_core.Cap>,
     req_ffi: bool,
     escalation: bool,
@@ -410,6 +410,7 @@ priv fn pkg_cli_check_upstream_authority(
     esc_ffi: bool,
 ) needs { std.os.Libc } fails { PkgFault } {
     if req_caps.len() == 0 && !req_ffi { return }
+    let dep_name = locked.name
     let blockers_raw: Vec<str> = []
     let requesters_raw: Vec<str> = []
     for f in selected_found {
@@ -418,6 +419,15 @@ priv fn pkg_cli_check_upstream_authority(
             if child.name != dep_name || !pkg_edge_matches_locked(cache, lock, Option.Some(parent.clone()), child) { continue }
             let missing_caps: Vec<blood.drive_core.Cap> = [c for c in req_caps if !child.caps.contains(c)]
             let missing_ffi = req_ffi && !child.allow_ffi
+            if missing_ffi {
+                match blood.drive_core.pkg_compiler_sibling(root, parent, child) {
+                    .Ordinary => ()
+                    .Direct => missing_ffi = false
+                    .NeedsDirectDep => fail PkgFault {
+                        why: "the compiler uses '$dep_name' without FFI. Add '$dep_name' as a direct .Blood dependency and review its allow_ffi and allow_callbacks requirements",
+                    }
+                }
+            }
             if missing_caps.len() > 0 || missing_ffi {
                 blockers_raw.push("${f.manifest.name} -> $dep_name (missing ${pkg_cli_format_req_parts(missing_caps, missing_ffi)})")
             }
@@ -432,9 +442,9 @@ priv fn pkg_cli_check_upstream_authority(
     let unsup_caps: Vec<blood.drive_core.Cap> = if has_direct_edge {
         []
     } else {
-        [c for c in req_caps if !locked_caps.contains(c)]
+        [c for c in req_caps if !locked.caps.contains(c)]
     }
-    let unsup_ffi = !has_direct_edge && req_ffi && !locked_ffi
+    let unsup_ffi = !has_direct_edge && req_ffi && !locked.allow_ffi
     let escalation_no_direct = escalation && !has_direct_edge
     if blockers_raw.len() == 0 && unsup_caps.len() == 0 && !unsup_ffi && !escalation_no_direct {
         return
@@ -670,13 +680,12 @@ priv fn pkg_cli_issues_from_locked_deficit(
     let esc_ffi = def.escalation && need_ffi
     pkg_cli_check_upstream_authority(
         cache,
+        edited_root,
         lock,
         selected_found,
         local_members,
-        d.name,
+        d,
         scoped_edges.len() > 0,
-        d.caps,
-        d.allow_ffi,
         total_check_caps,
         total_check_ffi,
         def.escalation,
@@ -894,13 +903,12 @@ priv fn pkg_cli_collect_authority_report(
         check_caps = pkg_sort_caps(check_caps)
         pkg_cli_check_upstream_authority(
             cache,
+            edited_root,
             lock,
             selected_found,
             local_members,
-            d.name,
+            d,
             scoped_edges.len() > 0,
-            d.caps,
-            d.allow_ffi,
             check_caps,
             check_ffi,
             escalation,

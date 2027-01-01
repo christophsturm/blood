@@ -301,6 +301,7 @@ priv fn pkg_cli_check_no_shadow(
     in_workspace: bool,
     ws_members: Vec<blood.drive_core.PkgFound>,
     root_name: str,
+    source: blood.drive_core.DepSource,
 ) fails { PkgFault } {
     for m in ws_members {
         if m.manifest.name == name {
@@ -319,6 +320,8 @@ priv fn pkg_cli_check_no_shadow(
             why: "cannot add external dependency '$name': the root package is already named '$name'",
         }
     }
+    // Defer this one short name to the compiler release checks in the locked cache.
+    if name == "blood" && source is .Blood { return }
     if blood.drive_core.pkg_external_name_refusal(name) is Option.Some(at) {
         fail PkgFault { why: at }
     }
@@ -459,8 +462,7 @@ priv fn pkg_normalize_add_spec(
         }
         let inferred = if sub_path != "" { pkg_cli_basename(sub_path) } else { gh.repo.clone() }
         let name = pkg_cli_pick_name(explicit_name, inferred, spec, .External)?
-        pkg_cli_check_no_shadow(name, in_workspace, ws_members, root_name)?
-        return blood.drive_core.DepSpec {
+        let dep = blood.drive_core.DepSpec {
             name,
             source: blood.drive_core.DepSource.Git {
                 url: gh.url,
@@ -474,6 +476,8 @@ priv fn pkg_normalize_add_spec(
             allow_ffi: req.allow_ffi,
             allow_callbacks,
         }
+        pkg_cli_check_no_shadow(dep.name, in_workspace, ws_members, root_name, dep.source)?
+        return dep
     }
 
     if pkg_cli_has_git_scheme(spec) {
@@ -485,8 +489,7 @@ priv fn pkg_normalize_add_spec(
         }
         let inferred = if sub_path != "" { pkg_cli_basename(sub_path) } else { pkg_cli_url_repo_name(spec) }
         let name = pkg_cli_pick_name(explicit_name, inferred, spec, .External)?
-        pkg_cli_check_no_shadow(name, in_workspace, ws_members, root_name)?
-        return blood.drive_core.DepSpec {
+        let dep = blood.drive_core.DepSpec {
             name,
             source: blood.drive_core.DepSource.Git {
                 url: spec.clone(),
@@ -500,6 +503,8 @@ priv fn pkg_normalize_add_spec(
             allow_ffi: req.allow_ffi,
             allow_callbacks,
         }
+        pkg_cli_check_no_shadow(dep.name, in_workspace, ws_members, root_name, dep.source)?
+        return dep
     }
 
     if !spec.contains("/") && !spec.contains("\\") && !spec.contains(":") && !spec.starts_with(".") {
@@ -526,11 +531,11 @@ priv fn pkg_normalize_add_spec(
             }
             if explicit_name is Option.Some(n) {
                 if n == spec {
-                    pkg_cli_check_no_shadow(spec, in_workspace, ws_members, root_name)?
+                    pkg_cli_check_no_shadow(spec, in_workspace, ws_members, root_name, .Blood)?
                 }
                 fail PkgFault { why: "cannot pass --name with official short package name '$spec' (package aliases are not supported)" }
             }
-            pkg_cli_check_no_shadow(spec, in_workspace, ws_members, root_name)?
+            pkg_cli_check_no_shadow(spec, in_workspace, ws_members, root_name, .Blood)?
             return blood.drive_core.DepSpec {
                 name: spec.clone(),
                 source: blood.drive_core.DepSource.Blood,

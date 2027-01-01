@@ -719,6 +719,9 @@ pub enum Open {
     /// An empty-braced, untyped, explicit-owner `EnumInit` with an uppercase-leading variant
     /// (`X.Y {}`), distinguishing it from a bare `X.Y` read when `X` resolves to a `const`.
     BracedEnumInit { expr: u32 }
+    /// A verified compiler release needs a standard-library definition absent from the host.
+    /// The signature is available for lookup. Checking the body always refuses it at `expr`.
+    MissingStd { expr: u32, name: str }
 }
 
 /// The built-in companion namespaces. A scalar and a SIMD shape each have a distinct owner.

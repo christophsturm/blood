@@ -482,8 +482,8 @@ priv fn provide_tasks_writer(env: Env, service: blood.SlotPath, member: str, nee
 /// definition whose package may not hold `std.Unsafe` (`provide_unsafe_pkg_ok`) may not ask for it
 /// either. A `needs { std.Unsafe }` there would let a local FFI root hand a pure package or an
 /// external dependency the raw memory `Ptr.read` opens, so every `fn`, `layer` and impl op's
-/// declared `needs` is checked up front, used or not. A fetched external dependency
-/// (`pkg.is_external`) must also fit those `needs` inside its granted caps
+/// declared `needs` is checked up front, used or not. A fetched user dependency
+/// (`blood.drive_core.pkg_is_external_user(pkg)`) must also fit those `needs` inside its granted caps
 /// (`provide_external_needs_ok`), whatever `provide_unsafe_pkg_ok` says.
 pub fn provide_unsafe_needs_ok(env: Env, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
     if !provide_platform_home(env) {
@@ -497,7 +497,7 @@ pub fn provide_unsafe_needs_ok(env: Env, at: blood.Site) fails { blood.Rejected,
         }
     }
     let check_unsafe = !provide_unsafe_pkg_ok(env)
-    let is_external = env.pkg is Option.Some(pkg) && pkg.is_external
+    let is_external = env.pkg is Option.Some(pkg) && blood.drive_core.pkg_is_external_user(pkg)
     if !check_unsafe && !is_external { return }
     let needs: Vec<blood.SlotPath> = match env.own.node {
         blood.SigNode.Fn { needs, .. } => needs.clone(),

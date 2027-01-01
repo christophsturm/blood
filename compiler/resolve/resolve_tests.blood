@@ -200,6 +200,22 @@ test "resolve a type parameter named u64 takes the written type before the built
     assert match plain.d.types[q.id] { std.meta.TyNode.Scalar { kind } => kind is std.meta.Scalar.U64, _ => false }
 }
 
+test "compiler release paths require a vouched package and a compiler binding" {
+    let root = ".blood/pkgs/1111111111111111111111111111111111111111111111111111111111111111"
+    let path = "$root/parse.blood"
+    assert realm_file(path) is .User
+    for label in ["blood.parse", "syntax.Node", "compiler.run"] {
+        assert realm_def_trusted(path, label, .None) is .User
+        assert realm_def_trusted(path, label, .Some(.User)) is .User
+        assert realm_def_trusted(path, label, .Some(.Std)) is .User
+        assert realm_def_trusted(path, label, .Some(.Compiler)) is .Compiler
+    }
+    assert realm_def_trusted(path, "std.rt.fake", .Some(.Compiler)) is .User
+    for bad in [root, "$root/../evil.blood", ".blood/pkgs/fake/evil.blood", "pkg/evil.blood"] {
+        assert realm_def_trusted(bad, "blood.parse", .Some(.Compiler)) is .User
+    }
+}
+
 test "a compiler/ file writing namespace std.* is no std or compiler realm, so Laws S1/S3/S4 hold" {
     assert !in_std_realm_trusted("std.evil", "std.evil", "compiler/evil.blood", Option.None) && !in_std_realm_trusted("std.rt", "", "compiler/evil.blood", Option.None)
     assert !in_std_realm_trusted("std.evil", "std.evil", "apps/x.blood", Option.None)
@@ -691,6 +707,35 @@ test "resolve push_ref_site deduplicates five fields across the 16-entry spill b
     c.ref_sites.truncate(2u64)
     push_ref_site(mut c, Option<blood.Hash>.Some(spec_hash(3u64)), false, blood.TextSpan { lo: 5u32, hi: 6u32 }, 1u16, false, Option<u32>.None)
     assert c.ref_sites.len() == 3u64 && c.ref_sites_indexed == 0u64 && c.ref_site_index.len() == 0u64
+}
+
+test "only verified compiler function bodies defer missing std names, without retaining partial slots" {
+    let path = ".blood/pkgs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/api.blood"
+    let source = """
+namespace blood
+pub fn use_old() -> u64 { helper(); std.text.REMOVED }
+pub fn typo() -> u64 { absent() }
+pub fn bad_type(x: std.Removed) -> u64 { 7 }
+pub fn good() -> u64 { helper() }
+"""
+    let cases: Vec<(str, blood.PackageTrust)> = [(path.clone(), .Compiler), (path.clone(), .User), ("compiler/api.blood", .Compiler)]
+    for (file, trust) in cases {
+        let s = blood.parse(source)?
+        let snap = DotSnapshot { names: spec_names(["blood.helper"]), path: file.clone(), trust: .Some(trust) }
+        let sess = resolve_session_new(doc_index(s), move snap)
+        let slot: Vec<blood.Surface> = [s]
+        let first = resolve_session_item(mut sess, mut slot, 0)
+        if file == path && trust is .Compiler {
+            let pres = item_out(move first)?
+            assert pres.draft.def.slots.is_empty()
+            assert pres.draft.open.len() == 1
+            assert pres.draft.open[0] is .MissingStd { name, .. } && name == "std.text.REMOVED"
+        } else { assert first is .Rejected }
+        assert resolve_session_item(mut sess, mut slot, 1) is .Rejected
+        assert resolve_session_item(mut sess, mut slot, 2) is .Rejected
+        let good = item_out(resolve_session_item(mut sess, mut slot, 3))?
+        assert !good.draft.open.any({ o => o is .MissingStd }) && good.draft.def.slots.len() == 1
+    }
 }
 
 test "resolve session clears spilled slot and ref_site scratch indexes across items" {

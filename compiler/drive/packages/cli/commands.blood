@@ -503,6 +503,9 @@ priv fn exec_pkg_update(start_dir: str, req: PkgUpdateRequest, frozen: bool, off
         let ws_guards = prep.guards
         let exp_dirs = prep.member_dirs
         let orig_lock: Option<Vec<u8>> = if had_lock { Option.Some(pkg_cli_bytes(prior_text)) } else { Option.None }
+        // Updating any stable member refreshes the group. Offline updates keep its exact
+        // locks, since a local mirror cannot establish what the latest release is.
+        let stable = blood.drive_core.pkg_stable_names(root)
         let prior_for_resolve = match req.name {
             Option.Some(target) => {
                 let exists = (pkg_locked_by_name(prior_lock, target) is Option.Some { .. })
@@ -516,11 +519,15 @@ priv fn exec_pkg_update(start_dir: str, req: PkgUpdateRequest, frozen: bool, off
                 }
                 let kept: Vec<blood.drive_core.LockedDep> = []
                 for d in prior_lock.deps {
-                    if d.name != target { kept.push(d.clone()) }
+                    let refresh = if stable.contains_str(d.name) { !offline && stable.contains_str(target) }
+                        else { d.name == target }
+                    if !refresh { kept.push(d.clone()) }
                 }
                 blood.drive_core.PackageLock { deps: kept, ..prior_lock.clone() }
             }
-            Option.None => blood.drive_core.PackageLock {}
+            Option.None => blood.drive_core.PackageLock {
+                deps: [d.clone() for d in prior_lock.deps if offline && stable.contains_str(d.name)]
+            }
         }
         let fetch_access: blood.host.CacheAccess =
             if req.dry_run && offline { .ReadOnly } else { .ReadWrite }

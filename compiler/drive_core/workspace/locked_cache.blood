@@ -530,12 +530,49 @@ pub fn pkg_external_name_refusal(name: str) -> Option<str> {
     Option.None
 }
 
+/// Only a checkout's own .Blood edge can request the compiler. The lock always records the
+/// canonical URL, even for an override, so check the actual fetch endpoint too. This identifies
+/// a candidate only. The regular tag, Git, workspace and tree checks must still all pass.
+priv fn pkg_compiler_source(root: PackageManifest, d: LockedDep, endpoint: str) -> bool {
+    if d.name != "blood" || d.path != "compiler" || !blood.drive.pkg_is_official_url(endpoint) { return false }
+    let edges = if d.test_only { root.test_deps } else { root.deps }
+    for e in edges {
+        if e.name == d.name && e.source is .Blood && pkg_edge_owns_locked_pin(.None, e, d) { return true }
+    }
+    false
+}
+
+/// Whether FFI on a sibling is approved independently of the compiler's pure workspace edge.
+/// The CLI can request that approval before locking. The loader still validates the direct
+/// edge's complete grant, callbacks, same-commit sibling path and receipts.
+@derive(Copy)
+pub enum CompilerSibling { Ordinary, NeedsDirectDep, Direct }
+
+pub fn pkg_compiler_sibling(root: PackageManifest, parent: LockedDep, child: DepSpec) -> CompilerSibling needs { std.os.Libc } {
+    if !(child.source is .Workspace) || child.allow_ffi || !child.caps.is_empty()
+        || !pkg_compiler_source(root, parent, blood.drive.pkg_official_repo_url()) { return .Ordinary }
+    let edges = if parent.test_only { root.test_deps } else { root.deps }
+    for direct in edges {
+        if direct.name == child.name && direct.source is .Blood { return .Direct }
+    }
+    .NeedsDirectDep
+}
+
 /// Reject fetched package names that collide with types, built-ins, or reserved roots, and allow
 /// a fetched package to sit under another fetched package's name only when both share one
-/// non-empty repository URL (`ui` and `ui.app`).
-priv fn pkg_locked_names_ok(lock: PackageLock) fails { WorkspaceFault } {
-    for d in lock.deps {
-        if pkg_external_name_refusal(d.name) is Option.Some(at) {
+/// non-empty repository URL (`ui` and `ui.app`). Return the official compiler's lock index.
+priv fn pkg_locked_names_ok(root: PackageManifest, lock: PackageLock, endpoint: str) -> Option<u64> fails { WorkspaceFault } {
+    let compiler_index: Option<u64> = .None
+    for i in 0..lock.deps.len() {
+        let d = lock.deps[i]
+        if pkg_compiler_source(root, d, endpoint) {
+            compiler_index = .Some(i)
+            for other in lock.deps {
+                if other.name != d.name && blood.resolve.is_compiler_ns(other.name) {
+                    fail .Malformed { path: "package.lock", at: "'${other.name}' overlaps the compiler's namespaces" }
+                }
+            }
+        } else if pkg_external_name_refusal(d.name) is Option.Some(at) {
             fail WorkspaceFault.Malformed { path: "package.lock", at }
         }
         for e in lock.deps {
@@ -544,6 +581,7 @@ priv fn pkg_locked_names_ok(lock: PackageLock) fails { WorkspaceFault } {
             }
         }
     }
+    compiler_index
 }
 
 priv fn pkg_check_cached_inner(
@@ -559,7 +597,7 @@ priv fn pkg_check_cached_inner(
     WorkspaceFault, ManifestError, blood.drive.ManifestRefusal, PkgAuthFault
 } {
     pkg_validate_lock(root, lock)?
-    pkg_locked_names_ok(lock)?
+    let compiler_index = pkg_locked_names_ok(root, lock, blood.drive.pkg_official_repo_url())?
     // While inspecting a hash-verified tree whose own provenance receipt is absent, map any
     // validation failure back to that missing-receipt refusal (never PkgCacheMiss or PkgAuthFault).
     let active_unproven: Option<PkgCacheMiss> = .None
@@ -602,7 +640,8 @@ priv fn pkg_check_cached_inner(
         let incomplete_graph = false
         let pending_ffi_fault: Option<PkgAuthFault> = .None
         let pending_ffi_unproven: Option<PkgCacheMiss> = .None
-        for d in lock.deps {
+        for index in 0..lock.deps.len() {
+            let d = lock.deps[index]
             let dep_miss: Option<PkgCacheMiss> = .None
             let receipt_root = if d.test_only { test_root } else { prod_root }
             for e in receipt_root.deps {
@@ -646,6 +685,10 @@ priv fn pkg_check_cached_inner(
             }
             let manifest = pkg_read_external_package(mut disk, join_root_rel(path, "package.blood"))?
             if manifest.name != d.name || (d.version != "" && d.version != manifest.version) { fail WorkspaceFault.Malformed { path: path.clone(), at: "locked name/version mismatch for ${pkg_dep_label(d)}" } }
+            if compiler_index == .Some(index)
+                && (!(manifest.trust is .Compiler) || !pkg_at_root(manifest.src)) {
+                fail .Malformed { path: path.clone(), at: "expected the compiler package at the root of compiler/" }
+            }
             manifest.trust = blood.PackageTrust.User
             // Model B: the edge's `caps` grant is an external package's whole ceiling. Its own
             // manifest may write `caps` only to narrow that grant, never to widen it.
@@ -744,6 +787,14 @@ priv fn pkg_check_cached_inner(
                         held.clone()
                     } else {
                         held.clone()
+                    }
+                    // A toolchain workspace edge can use the Blood API of a sibling the
+                    // checkout independently approved for FFI. Check only the pure view on
+                    // this edge. The original lock, callbacks and native link walk retain
+                    // the root's grant and the compiler's edge still grants nothing.
+                    if held.allow_ffi && pkg_compiler_sibling(root, d, child) is .Direct {
+                        checked_held.allow_ffi = false
+                        checked_held.allow_callbacks = []
                     }
                     let new_src: Option<DepSource> = match edge.source {
                         DepSource.Git { url, version, rev, tag, branch, path, .. } if version != "" && held.version != version => {
@@ -947,9 +998,16 @@ priv fn pkg_check_cached_inner(
             .None
         }
         let sym_table = PkgSymbolTable { cache: gate_symbols }
+        // A complete graph has one verified tree per lock entry, in lock order. Never infer
+        // platform authority from the fetched manifest's own trust claim.
+        if compiler_index is .Some(i) {
+            let proof = VerifiedCompiler { root: found[i].dir.clone() }
+            found[i].verified_compiler = .Some(proof)
+        }
         for i in 0..found.len() {
             let single: Vec<PkgFound> = [PkgFound { dir: ".", manifest: std.mem.replace(mut sym_manifests[i], PackageManifest { name: "" }) }]
-            pkg_symbols_gate_inner(mut disk, single, pkg_clean(tree_paths[i]), 0, true, .User, mut sym_table, .Some(lock.deps[i].allow_callbacks.clone()), lock.deps[i].test_only, .Ordinary, .ExternalTree)?
+            let trust = pkg_vouched_trust(found[i], false)
+            pkg_symbols_gate_inner(mut disk, single, pkg_clean(tree_paths[i]), 0, true, trust, mut sym_table, .Some(lock.deps[i].allow_callbacks.clone()), lock.deps[i].test_only, .Ordinary, .ExternalTree)?
         }
         pkg_symbol_table_flush(mut sym_table, mut disk)
         let resolved_cache: Option<str> = if cache == "" { .None } else { .Some(cache) }

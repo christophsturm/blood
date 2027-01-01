@@ -355,13 +355,13 @@ priv fn ix_check_retained_external_ns(ix: NameIndex, staged: Set<str>, mut fault
         let BindKey.Item { ns, name, .. } = entry_key else { continue }
         let file = UnitOrigin.path(vals[i].owner)
         if file != "" && has_staged && staged.contains_str(file) { continue }
-        let Option.Some(pkg_name) = external_pkg_name(ix.pkgs, file) else {
+        let Option.Some(owner) = external_pkg(ix.pkgs, file) else {
             if local_taken_ns_diag(ix.pkgs, entry_key, "", span) is .Some(diag) {
                 hits.push(IxExternalNsHit { file: file.clone(), ns: ns.clone(), name: name.clone(), span, diag })
             }
             continue
         }
-        if external_foreign_ns_diag(pkg_name, entry_key, "", span) is .Some(diag) {
+        if external_foreign_ns_diag(owner, entry_key, "", span) is .Some(diag) {
             hits.push(IxExternalNsHit { file: file.clone(), ns: ns.clone(), name: name.clone(), span, diag })
         }
     }

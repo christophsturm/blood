@@ -135,26 +135,24 @@ priv fn pkgs_any_external(pkgs: view Vec<blood.PkgMeta>) -> bool {
     false
 }
 
-/// Declared `PkgMeta.name` of the external package holding `file`, or `None` when `file` is
-/// not owned by an external package.
-priv fn external_pkg_name(pkgs: view Vec<blood.PkgMeta>, file: str) -> Option<str> {
+priv fn external_pkg(pkgs: view Vec<blood.PkgMeta>, file: str) -> Option<view blood.PkgMeta> from { pkgs } {
     let slot = dir_pkg_slot(pkgs, file)
-    if slot == 0 || !pkgs[slot - 1].is_external { return Option<str>.None }
-    Option<str>.Some(pkgs[slot - 1].name.clone())
+    if slot == 0 || !pkgs[slot - 1].is_external { return .None }
+    pkgs.get_view(slot - 1)
 }
 
-/// Whether `ns` lies inside the namespace owned by `pkg_name` (exact name or `pkg_name.*`).
-/// A blank package name owns nothing (fail closed).
-priv fn pkg_ns_owns(pkg_name: str, ns: str) -> bool {
-    pkg_name.len != 0 && ns.len >= pkg_name.len && ns.starts_with(pkg_name)
-        && (ns.len == pkg_name.len || ns.byte(pkg_name.len) == '.')
+/// Only the verified compiler release may own several namespace roots.
+priv fn pkg_ns_owns(pkg: blood.PkgMeta, ns: str) -> bool {
+    if pkg.name == "blood" { return blood.drive_core.pkg_has_compiler_trust(pkg) && blood.resolve.is_compiler_ns(ns) }
+    pkg.name != "" && (ns == pkg.name || blood.pkg_name_under(ns, pkg.name))
 }
 
 priv const EXT_FOREIGN_NS_PREFIX: str = "external package "
 priv const EXT_FOREIGN_NS_INFIX: str = " cannot declare anything in "
 
-priv fn external_foreign_ns_build_diag(pkg_name: str, ns: str, span: blood.TextSpan) -> Option<blood.Diag> {
-    if pkg_ns_owns(pkg_name, ns) { return Option<blood.Diag>.None }
+priv fn external_foreign_ns_build_diag(pkg: blood.PkgMeta, ns: str, span: blood.TextSpan) -> Option<blood.Diag> {
+    if pkg_ns_owns(pkg, ns) { return Option<blood.Diag>.None }
+    let pkg_name = pkg.name
     let where_ns = if ns == "" { "the root namespace" } else { "namespace '$ns'" }
     let text = if pkg_name == "" {
         "${EXT_FOREIGN_NS_PREFIX}without a declared name${EXT_FOREIGN_NS_INFIX}$where_ns"
@@ -177,22 +175,22 @@ priv fn external_foreign_ns_build_diag(pkg_name: str, ns: str, span: blood.TextS
 /// outside the package's declared name. An `Impl` with an empty `stored` name fails closed
 /// against the root namespace.
 priv fn external_foreign_ns_diag(
-    pkg_name: str, key: BindKey, stored: str, span: blood.TextSpan,
+    pkg: blood.PkgMeta, key: BindKey, stored: str, span: blood.TextSpan,
 ) -> Option<blood.Diag> {
     match key {
-        BindKey.Item { ns, .. } => external_foreign_ns_build_diag(pkg_name, ns, span)
+        BindKey.Item { ns, .. } => external_foreign_ns_build_diag(pkg, ns, span)
         BindKey.Impl { .. } => {
             let ns = ing_split_qualified(vis_label(stored)).0
-            external_foreign_ns_build_diag(pkg_name, ns, span)
+            external_foreign_ns_build_diag(pkg, ns, span)
         }
     }
 }
 
 /// Predicate form of `external_foreign_ns_diag` for checkout and retain paths.
-priv fn is_external_foreign_decl(pkg_name: str, key: BindKey, stored: str) -> bool {
+priv fn is_external_foreign_decl(pkg: blood.PkgMeta, key: BindKey, stored: str) -> bool {
     match key {
-        BindKey.Item { ns, .. } => !pkg_ns_owns(pkg_name, ns)
-        BindKey.Impl { .. } => !pkg_ns_owns(pkg_name, ing_split_qualified(vis_label(stored)).0)
+        BindKey.Item { ns, .. } => !pkg_ns_owns(pkg, ns)
+        BindKey.Impl { .. } => !pkg_ns_owns(pkg, ing_split_qualified(vis_label(stored)).0)
     }
 }
 
@@ -206,7 +204,7 @@ priv fn local_taken_ns_match(pkgs: view Vec<blood.PkgMeta>, ns: str) -> Option<u
     for i in 0..pkgs.len() {
         if !pkgs[i].is_external { continue }
         let pname = pkgs[i].name
-        if !pkg_ns_owns(pname, ns) && !pkg_ns_owns(ns, pname) { continue }
+        if !pkg_ns_owns(pkgs[i], ns) && !blood.pkg_name_under(pname, ns) { continue }
         let take = match best {
             Option.None => true
             Option.Some(bi) => pname.cmp(pkgs[bi].name) is Ordering.Less
@@ -273,7 +271,8 @@ priv fn external_head_clash_match(pkgs: view Vec<blood.PkgMeta>, file_slot: u64,
     for i in 0..pkgs.len() {
         if !pkgs[i].is_external || file_slot == i + 1 { continue }
         if self_ext_name != "" && pkgs[i].name == self_ext_name { continue }
-        if !pkg_name_has_head(pkgs[i].name, leaf) { continue }
+        if !pkg_name_has_head(pkgs[i].name, leaf)
+            && !(blood.resolve.is_compiler_ns(leaf) && blood.drive_core.pkg_has_compiler_trust(pkgs[i])) { continue }
         let take = match best {
             Option.None => true
             Option.Some(bi) => pkgs[i].name.cmp(pkgs[bi].name) is Ordering.Less

@@ -523,7 +523,7 @@ priv fn pkg_check_external_in_all(local_len: u64, all: Vec<PkgFound>) fails { Wo
     for idx in local_len..all.len() {
         let e = all[idx]
         let en = e.manifest.name
-        if pkg_external_name_refusal(en) is Option.Some(at) {
+        if !pkg_is_verified_compiler(e) && pkg_external_name_refusal(en) is Option.Some(at) {
             fail WorkspaceFault.Malformed { path: pkg_manifest_name(e.dir), at }
         }
         try {

@@ -4,6 +4,15 @@
 // `.Note` entries because fields are not top-level items.
 //
 // Other wire/behavioral changes without a single-symbol rewrite (for UPGRADE.md):
+// - A direct .Blood dependency named blood can load the verified compiler release.
+//   Reserve the blood, compiler and syntax namespaces for it and approve the compiler
+//   and diff callbacks on separate direct .Blood dependencies (docs/compiler-package.md).
+//   Plain .Blood tracks the build toolchain. Use .Blood { version: "stable" } or
+//   an exact X.Y.Z release to choose independently. Bare check and lint check
+//   released compiler bodies and its exclusive direct dependencies on demand.
+//   Use blood check blood for the entire compiler package.
+// - Handle blood.Open.MissingStd in draft consumers. A missing std name in a verified
+//   compiler function body rejects that function when checked, including on explicit selection.
 // - `f(cb) ?? d` and `try f(cb)` now catch failures raised by a direct closure
 //   argument when `f` is `@inline`, matching non-`@inline` calls (eager
 //   arguments and receivers still propagate outward; bare `f(cb)` and `f(cb)?`

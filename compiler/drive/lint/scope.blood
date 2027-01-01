@@ -456,10 +456,10 @@ priv fn lint_k2_has_decl_or_norm(decls: [V2Decl], query: str) -> bool {
     norm != query && lint_k2_has_verbatim_decl(decls, norm)
 }
 
-/// Whether `decls` can match a `.blood` symbol operand under `lint_k2_symbol_rows` (or its
+/// Whether `decls` can match a symbol operand under `lint_k2_symbol_rows` (or its
 /// normalized fallback), keeping `~priv:` keys conservative and checking the post-colon selector
 /// for `<file>:<name>` targets.
-priv fn lint_k2_has_dot_blood_decl(decls: [V2Decl], raw: str) -> bool {
+priv fn lint_k2_symbol_candidate(decls: [V2Decl], raw: str) -> bool {
     if blood.ingest.vis_is_private(raw) { return true }
     if (try std.text.split_once(raw, ":")).ok() is .Some(pair) {
         if lint_k2_has_verbatim_decl(decls, raw) { return true }
@@ -473,7 +473,9 @@ priv fn lint_k2_has_dot_blood_decl(decls: [V2Decl], raw: str) -> bool {
 /// files where `unwired_export` cannot fire; same-file callees for `checked_arith_in_wrap_helper`
 /// remain in `paths`). Returns `Full` as soon as any target must be resolved as a symbol, and
 /// `Missing` when an explicit file, directory, package target (including one with no observed
-/// files), or `.blood` operand (when `decls` is non-empty) matches nothing.
+/// files), or `.blood` operand (when `decls` is non-empty) matches nothing. For a symbol
+/// pre-check only, include possible matches from on-demand packages. The report still
+/// resolves the exact symbol using the full catalog.
 priv fn lint_k2_target_paths(
     targets: Vec<str>,
     root: str,
@@ -481,6 +483,7 @@ priv fn lint_k2_target_paths(
     decls: [V2Decl],
     program: blood.drive_core.PkgProgram,
     fmt: blood.diag.RenderFormat,
+    symbol_packages: Vec<str> = [],
 ) -> LintTargets {
     let paths = Set.new<str>()
     let seen_dirs = Set.new<str>()
@@ -521,12 +524,17 @@ priv fn lint_k2_target_paths(
                     }
                 }
                 if decls.len() > 0 && blood.host.has_blood_source_ext(raw)
-                    && !lint_k2_has_dot_blood_decl(decls, raw)
+                    && !lint_k2_symbol_candidate(decls, raw)
                 {
                     let err = blood.diag.render_store_error(.NotFound { what: raw.clone() }, fmt)
                     return .Missing(err)
                 }
-                return .Full
+                if symbol_packages.is_empty() { return .Full }
+                for i in 0..decls.len() {
+                    if symbol_packages.contains(decls[i].name.pkg) && lint_k2_symbol_candidate(decls[i..i+1], raw) {
+                        let _ = paths.insert_str_view(decls[i].path)
+                    }
+                }
             }
             .Missing(err) => return .Missing(err)
         }
@@ -610,7 +618,8 @@ priv fn lint_k2_products(
 
 /// Roots for a path-scoped lint that still needs `unwired_export` reachability without an exact
 /// workspace seal: `.Check` and `.Access` for `wanted`, and `.Check` only for all other
-/// non-mounted entries (reachability reads only `Check.SlotRefs`, never `.Access`).
+/// workspace roots (reachability reads only `Check.SlotRefs`, never `.Access`). Platform
+/// dependencies cannot reference this consumer. Only request their explicitly selected entries.
 priv fn lint_k2_wired_products(
     entries: [blood_core.DefEntry],
     sites: ImportSites,
@@ -618,8 +627,9 @@ priv fn lint_k2_wired_products(
     decl_at: Map<blood_core.DefName, u64>,
     mounted_std: bool,
     wanted: Set<str>,
+    on_demand: Vec<str> = [],
 ) -> Vec<blood_core.Product> {
-    lint_k2_wired_products_in(entries, sites, decls, decl_at, mounted_std, wanted, Option<Set<str>>.None)
+    lint_k2_wired_products_in(entries, sites, decls, decl_at, mounted_std, wanted, Option<Set<str>>.None, on_demand)
 }
 
 /// Synthetic `UnwiredRow` probe keyed by file path for querying `blood.lint.wiring_index`.
@@ -639,11 +649,13 @@ priv fn lint_k2_wired_products_in(
     mounted_std: bool,
     wanted: Set<str>,
     pkgs: Option<Set<str>>,
+    on_demand: Vec<str> = [],
 ) -> Vec<blood_core.Product> {
     let products: Vec<blood_core.Product> = []
     for e in entries {
         if mounted_std && e.id.hi == blood.query.LIBRARY_WRITER { continue }
         let in_scope = lint_k2_entry_in_paths(sites, decls, e.name, decl_at, wanted)
+        if !in_scope && on_demand.contains(e.name.pkg) { continue }
         if !in_scope && pkgs is .Some(keep) && !keep.contains(e.name.pkg) { continue }
         products.push(blood.query.member_product(e.id, .Check))
         if in_scope { products.push(blood.query.member_product(e.id, .Access)) }

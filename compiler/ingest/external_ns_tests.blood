@@ -63,6 +63,30 @@ priv fn checkout_bind_with_info(move unit: SourceUnit, move info: M1FileInfo, mo
     }
 }
 
+test "compiler release owns its three namespace roots only on a vouched mount" {
+    let root = ".blood/pkgs/1111111111111111111111111111111111111111111111111111111111111111"
+    let tool = blood.PkgMeta { trust: .Compiler, ..ext_ns_pkg(root, true, "blood") }
+    let app = ext_ns_pkg("src", false, "app")
+    let pkgs: Vec<blood.PkgMeta> = [tool.clone(), app.clone()]
+    for ns in ["blood.parse", "compiler", "syntax.tree"] {
+        let text = "namespace $ns; pub fn run() -> u64 { 1 }"
+        let unit = ext_ns_unit("$root/tool.blood", text)
+        let accepted = stage_projected(ext_ns_delta(pkgs, [unit.clone()]), .WhenClean, 1)?
+        assert accepted.faults.is_empty()
+        assert accepted.index.entries.get_view(ext_ns_pub(ns, "run")) is .Some
+        let fake = ext_ns_pkg(root, true, "blood")
+        let refused = stage_projected(ext_ns_delta([fake], [unit]), .WhenClean, 1)?
+        assert ext_ns_all_syntax(refused.faults)
+        let local = ext_ns_unit("src/main.blood", text)
+        assert !stage_projected(ext_ns_delta(pkgs, [local]), .WhenClean, 1)?.faults.is_empty()
+    }
+    for ns in ["std", "syntaxx", "compilerx", "blood_core"] {
+        assert !pkg_ns_owns(tool, ns)
+    }
+    assert !pkg_ns_owns(blood.PkgMeta { name: "other", ..tool.clone() }, "compiler")
+    assert !pkg_ns_owns(blood.PkgMeta { id: app.id, ..tool.clone() }, "compiler")
+}
+
 test "external namespace: exact package namespace, child namespace, and local companion are accepted" {
     let pkgs: Vec<blood.PkgMeta> = [ext_ns_pkg("vendor/leftpad", true, "leftpad")]
     let main = ext_ns_unit(
@@ -989,14 +1013,14 @@ priv impl T for Box {}
         trait_key: ImplTypeKey.Path { ns: "leftpad", name: "T", args: [] },
         head_key: ImplTypeKey.Path { ns: "leftpad", name: "S", args: [] },
     }
-    assert is_external_foreign_decl("leftpad", empty_impl, "")
-    assert external_foreign_ns_diag("leftpad", empty_impl, "", span) is Option.Some(_)
+    assert is_external_foreign_decl(pkgs[0], empty_impl, "")
+    assert external_foreign_ns_diag(pkgs[0], empty_impl, "", span) is Option.Some(_)
     let own_impl_s = vis_impl_key(lp_pkg, "leftpad.T_for_S")
     let bad_impl_s = vis_impl_key(lp_pkg, "app.T_for_S")
-    assert !is_external_foreign_decl("leftpad", empty_impl, own_impl_s)
-    assert external_foreign_ns_diag("leftpad", empty_impl, own_impl_s, span) is Option.None
-    assert is_external_foreign_decl("leftpad", empty_impl, bad_impl_s)
-    assert external_foreign_ns_diag("leftpad", empty_impl, bad_impl_s, span) is Option.Some(_)
+    assert !is_external_foreign_decl(pkgs[0], empty_impl, own_impl_s)
+    assert external_foreign_ns_diag(pkgs[0], empty_impl, own_impl_s, span) is Option.None
+    assert is_external_foreign_decl(pkgs[0], empty_impl, bad_impl_s)
+    assert external_foreign_ns_diag(pkgs[0], empty_impl, bad_impl_s, span) is Option.Some(_)
     let app_pkg = blood.PackageId.of_root("app")
     let taken_impl_s = vis_impl_key(app_pkg, "leftpad.T_for_S")
     let free_impl_s = vis_impl_key(app_pkg, "app.T_for_S")

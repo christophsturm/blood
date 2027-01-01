@@ -41,6 +41,9 @@ priv fn pkg_resolve_graph(root: blood.drive_core.PackageManifest, cache: str, pr
     let seen = Set.new<str>()
     let seen_ws = Set.new<str>()
     let manifest_deps = Map.new<str, Vec<blood.drive_core.DepSpec>>()
+    let stable = try { blood.drive_core.pkg_stable_pin(root, prior)? } catch {
+        err => fail PkgFault { why: pkg_lock_refusal_why("", root, prior, [], err) }
+    }
     let i: u64 = 0
     while i < queue.len() {
         let edge = queue[i].clone()
@@ -49,6 +52,7 @@ priv fn pkg_resolve_graph(root: blood.drive_core.PackageManifest, cache: str, pr
         i = i + 1
         if edge.is_builtin_workspace_std() { continue }
         let is_ws_sibling = edge.source is blood.drive_core.DepSource.Workspace
+        let policy = if edge.source is .Blood { version: "stable" } { PkgPriorPolicy.Sticky } else { prior_policy }
         let (e_url, e_ref, e_rev, e_commit, e_hash, e_version, e_path): (str, str, str, str, str, str, str) = match edge.source {
             // A workspace sibling beside a package that was fetched as one subdirectory of a
             // monorepo is that repository's own member, so it is fetched from the same url, rev
@@ -62,11 +66,21 @@ priv fn pkg_resolve_graph(root: blood.drive_core.PackageManifest, cache: str, pr
                 let sib_path = pkg_resolve_sibling_path(mut pass, cache, origin, edge.name, sib_commit)?
                 (origin.url.clone(), "", origin.rev.clone(), sib_commit, "", "", sib_path)
             }
-            blood.drive_core.DepSource.Blood => {
+            blood.drive_core.DepSource.Blood { version } => {
                 let official_url = PKG_OFFICIAL_REPO_URL
-                let want_tag = "v${blood.BLOOD_VERSION}"
-                let want_ref = "refs/tags/$want_tag"
-                let sticky_or_offline = prior_policy is PkgPriorPolicy.Sticky || pass.offline
+                let want_ref = if version == "stable" {
+                    if stable is .Some(tag) { tag.clone() }
+                    else {
+                        if pass.offline { fail PkgFault { why: "stable Blood release is not locked; run blood pkg lock online first" } }
+                        let endpoint = pkg_official_repo_url()
+                        let tag = pkg_git_redacted(official_url, endpoint,
+                            "failed to list release tags from ${PKG_OFFICIAL_OVERRIDE_LABEL}", try pkg_git_stable_ref(cache, endpoint))?
+                        stable = .Some(tag.clone())
+                        tag
+                    }
+                } else if version == "" { "refs/tags/v${blood.BLOOD_VERSION}" }
+                else { "refs/tags/v$version" }
+                let sticky_or_offline = policy is .Sticky || pass.offline
                 let (prior_commit, prior_path): (str, str) = provide { std.sys.SystemFs } {
                     for pd in prior.deps {
                         if pd.name != edge.name || !pkg_is_official_url(pd.url) || pd.ref != want_ref || pd.path == "" { continue }
@@ -151,7 +165,7 @@ priv fn pkg_resolve_graph(root: blood.drive_core.PackageManifest, cache: str, pr
             fail PkgFault { why }
         }
         let want = blood.drive_core.LockedDep { name: edge.name.clone(), url: e_url, ref: e_ref, rev: e_rev, commit: e_commit, hash: e_hash, version: e_version, path: e_path, caps: edge.caps.clone(), allow_ffi: edge.allow_ffi }
-        pkg_apply_prior(cache, prior, is_ws_sibling, prior_policy, pass.offline, mut want)?
+        pkg_apply_prior(cache, prior, is_ws_sibling, policy, pass.offline, mut want)?
         let parent_name: str = match parent {
             Option.Some(p) => p.name.clone()
             Option.None => ""

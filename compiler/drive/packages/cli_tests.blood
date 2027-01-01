@@ -41,6 +41,16 @@ priv fn pcli_norm_fails(req: PkgAddRequest, in_ws: bool, members: Vec<blood.driv
     pcli_norm_err(req, in_ws, members, root_name) != ""
 }
 
+test "pkg cli: only the official compiler release short name may defer the reserved name check" {
+    let dep = pkg_normalize_add_spec(PkgAddRequest { spec: "blood" }, false, [], "app")?
+    assert dep.name == "blood" && dep.source is .Blood
+    for spec in ["blood.parse", "compiler", "std"] {
+        assert pcli_norm_fails(PkgAddRequest { spec: spec.clone() }, false, [], "app")
+    }
+    assert pcli_norm_fails(PkgAddRequest { spec: "blood" }, false, [], "blood")
+    assert pcli_norm_fails(PkgAddRequest { spec: "github:owner/repo", name: .Some("blood") }, false, [], "app")
+}
+
 test "pkg cli: D4 spec normalization covers official, github, git url, local path, and refusals" {
     let empty: Vec<blood.drive_core.PkgFound> = []
 

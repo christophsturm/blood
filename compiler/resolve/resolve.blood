@@ -25,6 +25,7 @@
 ///   `ty` is a `TyNode.Unit` stand-in until seal.
 /// - `Open.BracedEnumInit { expr }`: an empty-braced, untyped, explicit-owner `EnumInit` with an
 ///   uppercase-leading variant (`X.Y {}`), so check rejects it when `X` is a `const`.
+/// - `Open.MissingStd` keeps a compiler release's signature readable and rejects the body on demand.
 ///
 /// Refusals carry `Site.Text` spans of the parsed source: no definition exists yet.
 ///
@@ -1056,7 +1057,7 @@ priv fn session_priv_contains(keys: Set<str>, mut qbuf: std.bytes.Bytes, ns: str
     keys.contains_bytes(qbuf.view_of())
 }
 
-priv fn resolve_moved_with(move s: blood.Surface, move names: blood.Names, item: u32, docs: Map<u32, Vec<u64>>, mut rest: DotSnapshot, mut sc: SessionScratch, use_session_cache: bool, record_refs: bool) -> Resolving {
+priv fn resolve_moved_with(move s: blood.Surface, move names: blood.Names, item: u32, docs: Map<u32, Vec<u64>>, mut rest: DotSnapshot, mut sc: SessionScratch, use_session_cache: bool, record_refs: bool, missing_std: Option<MissingStdBody> = .None) -> Resolving {
     if item.to_u64() >= s.items.len() { return Resolving { out: ItemOut.Unsupported { err: no_item() }, s, names } }
     let idx = item.to_u64()
     let it: blood.SurfaceItem = s.items[idx].clone()
@@ -1136,7 +1137,7 @@ priv fn resolve_moved_with(move s: blood.Surface, move names: blood.Names, item:
         }
     }
     let kres: KindRes = try {
-        KindRes.Ok { kind: if use_session_cache { item_kind_owned(mut c, move it)? } else { item_kind(mut c, it)? } }
+        KindRes.Ok { kind: if use_session_cache { item_kind_owned(mut c, move it, missing_std)? } else { item_kind(mut c, it)? } }
     } catch {
         blood.Rejected { diags } => KindRes.Rejected { diags }
         blood.Unsupported { feature, site } => KindRes.Unsupported { err: blood.Unsupported { feature, site } }
@@ -1211,12 +1212,36 @@ pub fn item_out(move out: ItemOut) -> Presented fails { blood.Rejected, blood.Un
     }
 }
 
+priv struct MissingStdBody { span: blood.TextSpan, name: str }
+
+/// Only an external compiler function may defer a missing `std` name in its body.
+/// Loose files, local compiler members, signatures and all other failures stay eager.
+priv fn missing_std_body(snap: DotSnapshot, r: Resolving, item: u32) -> Option<MissingStdBody> {
+    let .Rejected { diags } = r.out else { return .None }
+    if diags.len() != 1 || !(snap.trust is .Some(.Compiler)) || is_compiler_path(snap.path) { return .None }
+    let it = r.s.items[item.to_u64()]
+    let .Fn { body, .. } = it.kind else { return .None }
+    let ns = if it.ns != "" { it.ns } else { r.s.ns }
+    if !is_compiler_def(snap.path, ns, snap.trust) { return .None }
+    let .Text { lo, hi } = diags[0].site else { return .None }
+    if body.index() >= r.s.exprs.len() { return .None }
+    let span = r.s.exprs[body.index()].span
+    if lo < span.lo || hi > span.hi { return .None }
+    let hint = UnboundHint.parse(diags[0]) ?? return .None
+    if hint.written_type || hint.means_local || !hint.missed.starts_with("std.") { return .None }
+    .Some(MissingStdBody { span: blood.TextSpan { lo, hi }, name: hint.missed })
+}
+
 /// Resolve `item` of the `Surface` held in 1-element `surf_slot` with zero copies of `Surface`,
 /// `Names`, or `Presented`: both move out of their 1-element slots and back on every path.
 pub fn resolve_session_item(mut sess: Session, mut surf_slot: Vec<blood.Surface>, item: u32) -> ItemOut {
     let s = surf_slot.pop() ?? return ItemOut.Unsupported { err: no_item() }
     let names = sess.names.pop() ?? { surf_slot.push(move s); return ItemOut.Unsupported { err: no_item() } }
-    let r = resolve_moved_with(move s, move names, item, sess.docs, mut sess.snap_rest, mut sess.scratch, true, sess.record_refs)
+    let first = resolve_moved_with(move s, move names, item, sess.docs, mut sess.snap_rest, mut sess.scratch, true, sess.record_refs)
+    // Rebuild the header from a clean resolver so no partial body slots or bindings survive.
+    let r = if first.out is .Rejected && missing_std_body(sess.snap_rest, first, item) is .Some(miss) {
+        resolve_moved_with(move first.s, move first.names, item, sess.docs, mut sess.snap_rest, mut sess.scratch, true, sess.record_refs, .Some(miss))
+    } else { move first }
     surf_slot.push(move r.s)
     sess.names.push(move r.names)
     r.out

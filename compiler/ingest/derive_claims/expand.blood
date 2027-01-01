@@ -492,8 +492,8 @@ priv fn dc_claim_synth(
         return .None
     }
     if pkgs_any_external(ix.pkgs) {
-        if external_pkg_name(ix.pkgs, file) is .Some(pkg_name) {
-            if external_foreign_ns_diag(pkg_name, key, store_name, meta.span) is .Some(diag) {
+        if external_pkg(ix.pkgs, file) is .Some(owner) {
+            if external_foreign_ns_diag(owner, key, store_name, meta.span) is .Some(diag) {
                 faults.push(LocatedFault { path: file.clone(), span: meta.span, diags: [diag] })
                 return .None
             }

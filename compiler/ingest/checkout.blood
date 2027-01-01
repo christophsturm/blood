@@ -336,17 +336,17 @@ priv fn checkout_bind_open(
         let _ = bind.edited.insert(bind.units[i].path.clone())
         bind.edited_unit.insert(bind.units[i].path.clone(), i)
         bind.lineages.push(Vec.filled(info.lin_count.to_u64(), zero_lineage()))
-        let ext_name = external_pkg_name(bind.names.pkgs, bind.units[i].path)
+        let external = external_pkg(bind.names.pkgs, bind.units[i].path)
         let decl_pkg_slot = if any_ext { dir_pkg_slot(bind.names.pkgs, bind.units[i].path) } else { 0u64 }
         let unit_has_claims = false
         for j in 0..info.decls.len() {
             let d = info.decls[j]
-            if ext_name is .Some(pkg_name)
-                && is_external_foreign_decl(pkg_name, d.key, d.store_name)
+            if external is .Some(owner)
+                && is_external_foreign_decl(owner, d.key, d.store_name)
             {
                 return .Fallback
             }
-            if any_ext && ext_name is .None
+            if any_ext && external is .None
                 && is_local_taken_ns(bind.names.pkgs, d.key, d.store_name)
             {
                 return .Fallback
@@ -540,7 +540,7 @@ priv fn checkout_admit_added(
             }
             for it in s.items { if !checkout_plain_item(it) { return .None } }
         }
-        let ext_name = external_pkg_name(b.names.pkgs, path)
+        let external = external_pkg(b.names.pkgs, path)
         let decl_pkg_slot = if any_ext { dir_pkg_slot(b.names.pkgs, path) } else { 0u64 }
         for j in 0..info.decls.len() {
             let d = info.decls[j]
@@ -557,12 +557,12 @@ priv fn checkout_admit_added(
             if d.key is .Impl { pkg, .. } && pkg != pkg_id_of_path(b.names.pkgs, path) {
                 return .None
             }
-            if ext_name is .Some(pkg_name)
-                && is_external_foreign_decl(pkg_name, d.key, d.store_name)
+            if external is .Some(owner)
+                && is_external_foreign_decl(owner, d.key, d.store_name)
             {
                 return .None
             }
-            if any_ext && ext_name is .None
+            if any_ext && external is .None
                 && is_local_taken_ns(b.names.pkgs, d.key, d.store_name)
             {
                 return .None
