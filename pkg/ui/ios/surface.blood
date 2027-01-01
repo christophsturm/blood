@@ -388,6 +388,21 @@ priv fn editor_change<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: 
     })
 }
 
+// Only the private stamped editor node uses reserved. UIKit decodes
+// kind (3 bits), capitalization (2), correction (2), and Return (3).
+priv fn keyboard_bits(k: ui.KeyboardTraits) -> u16 {
+    let kind: u16 = match k.kind {
+        .Text => 0, .Url => 1, .Email => 2, .Search => 3,
+        .Ascii => 4, .Phone => 5, .Number => 6, .Decimal => 7,
+    }
+    let caps: u16 = match k.capitalization { .Sentences => 0, .None => 1, .Words => 2, .All => 3 }
+    let correct: u16 = match k.correction { .Off => 0, .On => 1, .System => 2 }
+    let key: u16 = match k.return_key {
+        .Done => 0, .Go => 1, .Search => 2, .Send => 3, .Next => 4, .Newline => 5,
+    }
+    kind | (caps << 3) | (correct << 5) | (key << 7)
+}
+
 /// Sends the focused single-line field's current UTF-8 text and UTF-16 selection
 /// to UIKit as a stamped editor node after visible(), independently of VoiceOver.
 /// Its clipped text rect anchors the selection handles and edit menu. The unused
@@ -413,7 +428,7 @@ priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } 
         id: f.id.bits, parent: 0, x: rect.x, y: rect.y, w: rect.w, h: rect.h
         label_at: size, label_len: 0, value_at: at, value_len: len
         pos_in_set: u16_lo, set_size: u16_hi
-        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: 0, pad: editor_stamp(w, f)
+        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: keyboard_bits(f.keyboard), pad: editor_stamp(w, f)
     }]
     let removed: [u64; 0] = []
     let _ = ui.WindowHost.a11y_update(handle, node, removed, bytes, f.id.bits, 0)

@@ -2070,6 +2070,7 @@ pub struct FieldBinding {
     value_len: u32 = 0
     read_only: bool = false
     pub input_owner: FieldBinding.InputOwner = .Scene
+    pub keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}
     editor: Option<EditorTarget> = .None
     /// Scrollable top inset (pt) above a multiline field's resting text rect.
     pub top_inset: f32 = 0.0
@@ -2728,6 +2729,22 @@ pub enum ReturnKey {
     Go
 }
 
+/// Input hints for the iOS software keyboard. These do not validate or mask text.
+@derive(Copy, Eq)
+pub struct KeyboardTraits {
+    pub kind: ui.KeyboardKind = .Text
+    pub capitalization: ui.Capitalization = .Sentences
+    pub correction: ui.Autocorrection = .Off
+    pub return_key: ui.ReturnKey = .Done
+}
+
+@derive(Copy, Eq)
+pub enum KeyboardKind { Text, Url, Email, Search, Ascii, Phone, Number, Decimal }
+@derive(Copy, Eq)
+pub enum Capitalization { Sentences, None, Words, All }
+@derive(Copy, Eq)
+pub enum Autocorrection { Off, On, System }
+
 /// Flat `Copy` layout and styling descriptor passed to [[View.field]] and [[View.text_field]].
 ///
 /// Defaults match single-line field defaults (`Fill` x `Fixed(34.0)`, `StyleId.none()`,
@@ -2739,6 +2756,8 @@ pub struct FieldSpec {
     /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
     font: Option<ui.Font> = Option.None
     style: ui.StyleId = ui.StyleId.none()
+    /// iOS single-line input traits, applied whenever UIKit mirrors this field.
+    pub keyboard: ui.KeyboardTraits = ui.KeyboardTraits {}
     /// Scrollable top inset (pt) above a multiline platform field's resting text rect.
     pub top_inset: f32 = 0.0
     /// Vertical scroll offset (pt, >= 0) applied when the scene paints a multiline platform field.
@@ -2774,6 +2793,7 @@ pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
     declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, value, selection, rev,
         if multiline { .MultiLine } else { .SingleLine }, false, .Platform)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
     if multiline && v.fields.len() > 0u64 {
         let last = v.fields.len() - 1u64
         if spec.top_inset > 0.0 && std.f32.is_finite(spec.top_inset) {
@@ -2791,6 +2811,7 @@ pub fn View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str
 priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
     declare_field_with_hint(mut v, key, label, hint, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only, .Scene)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
     if v.request is .Some(_) {
         return take_field_change(mut v, f)
     }
@@ -2910,7 +2931,9 @@ priv fn simple_field_declare<Msg>(
 
 priv fn simple_field_declare_spec<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, hint: str) -> Option<str> {
     let (slot, font) = resolve_field_slot_font(v.decl, spec)
-    simple_field_declare(mut v, key, label, hint, spec.w, spec.h, font, slot, value)
+    let emitted = simple_field_declare(mut v, key, label, hint, spec.w, spec.h, font, slot, value)
+    v.fields[v.fields.len() - 1].keyboard = spec.keyboard
+    emitted
 }
 
 /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state

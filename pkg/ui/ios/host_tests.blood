@@ -45,17 +45,26 @@ typedef NS_ENUM(NSInteger, UIAccessibilityScrollDirection) {
     UIAccessibilityScrollDirectionUp,
     UIAccessibilityScrollDirectionDown,
 };
+typedef NS_ENUM(NSInteger, UIKeyboardType) { UIKeyboardTypeDefault, UIKeyboardTypeURL, UIKeyboardTypeEmailAddress,
+    UIKeyboardTypeWebSearch, UIKeyboardTypeASCIICapable, UIKeyboardTypePhonePad, UIKeyboardTypeNumberPad, UIKeyboardTypeDecimalPad };
 typedef NS_ENUM(NSInteger, UITextAutocorrectionType) {
     UITextAutocorrectionTypeDefault = 0,
     UITextAutocorrectionTypeNo,
+    UITextAutocorrectionTypeYes,
 };
 typedef NS_ENUM(NSInteger, UITextAutocapitalizationType) {
     UITextAutocapitalizationTypeNone = 0,
     UITextAutocapitalizationTypeSentences,
+    UITextAutocapitalizationTypeWords,
+    UITextAutocapitalizationTypeAllCharacters,
 };
 typedef NS_ENUM(NSInteger, UIReturnKeyType) {
     UIReturnKeyDefault = 0,
     UIReturnKeyDone,
+    UIReturnKeyGo,
+    UIReturnKeySearch,
+    UIReturnKeySend,
+    UIReturnKeyNext,
 };
 typedef NS_ENUM(NSInteger, UIGestureRecognizerState) {
     UIGestureRecognizerStatePossible = 0,
@@ -247,6 +256,8 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 @property(nonatomic) UITextAutocorrectionType autocorrectionType;
 @property(nonatomic) UITextAutocapitalizationType autocapitalizationType;
 @property(nonatomic) UIReturnKeyType returnKeyType;
+@property(nonatomic) UIKeyboardType keyboardType;
+- (void)reloadInputViews;
 @property(nonatomic, weak) id<UITextFieldDelegate> delegate;
 @property(nonatomic, readonly) UITextPosition *beginningOfDocument;
 @property(nonatomic, strong) UITextRange *selectedTextRange, *markedTextRange;
@@ -291,6 +302,7 @@ BOOL g_a11y_reduce_motion = NO;
 BOOL g_a11y_reduce_transparency = NO;
 BOOL g_a11y_darker_colors = NO;
 size_t g_responder_sets = 0;
+static unsigned g_reloads;
 size_t g_metal_resizes = 0;
 uint32_t g_metal_w = 0, g_metal_h = 0;
 float g_metal_scale = 0.0f;
@@ -529,6 +541,7 @@ static unsigned g_menus;
     UITextPosition *end = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
     self.selectedTextRange = [self textRangeFromPosition:_bod toPosition:end];
 }
+- (void)reloadInputViews { g_reloads++; }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _storage = @"";
