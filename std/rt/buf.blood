@@ -4163,6 +4163,74 @@ pub fn rt_prof_enable_counters() -> bool {
     }
 }
 
+/// Starts tracking live heap blocks from inside the program, and answers whether this thread now
+/// tracks them: the side table `BLOOD_PROFILE_HEAP_LIVE=1` fills, with no stats FD and no exit
+/// report. From then on this thread, and every thread that starts later, records each block it
+/// allocates, and the block is forgotten when any thread frees it. A block allocated before stays
+/// unknown, so freeing it changes nothing. Tracking lasts until the process ends and sends every
+/// allocation and free of a tracking thread through the profiling hooks, off the fast paths.
+/// `false` on Windows and WebAssembly, and where [[rt_prof_enable_counters]] refuses: on a worker
+/// thread, or once the process runs more than one thread and no profiling is active yet.
+@cold
+@overflow(trap)
+pub fn heap_live_track() -> bool {
+    if std.os.target_os() >= 2u8 { return false }
+    let _ = rt_sanitize_flags()
+    let slot = root_at(ROOT_PROF_CTL)
+    if (std.rt.atomic_load_at<u64>(slot, std.sync.Ordering.Acquire) & PROF_CTL_LIVE) == 0 {
+        if !rt_prof_enable_counters() { return false }
+        loop {
+            let cur = std.rt.atomic_load_at<u64>(slot, std.sync.Ordering.Acquire)
+            if (cur & PROF_CTL_LIVE) != 0 { break }
+            if std.rt.atomic_cas_at<u64>(
+                slot, cur, cur | PROF_CTL_LIVE, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire,
+            ).1 {
+                break
+            }
+        }
+    }
+    let ctl = std.rt.atomic_load_at<u64>(slot, std.sync.Ordering.Acquire)
+    if (ctl & PROF_CTL_RETAIN) == 0 {
+        rt_prof_init_retain(ProfRetainConfig { want_sites: (ctl & PROF_CTL_SITES) != 0, want_live: true, sample_word: 0 })
+    }
+    // A block that an earlier profiling start published has no shards where it asked for none.
+    let ptr = rt_prof_retain_ptr()
+    if ptr == 0 || prof_live_ensure_shards(ptr) == 0 { return false }
+    let raw = tls_get(TLS_FLAGS)
+    if (raw & CACHE_PROF_LIVE_ON) == 0 { tls_set_flags_attach(raw | CACHE_PROF_SITES_ON | CACHE_PROF_LIVE_ON) }
+    true
+}
+
+/// The blocks tracked since [[heap_live_track]] that no thread has freed yet, as `(bytes, blocks)`:
+/// each block counts the bytes its allocation charged to `STATE_HEAP_BYTES`, so the answer depends
+/// on what the program asked for and not on the allocator's caches or the host's. `None` while
+/// nothing tracks, when a shard stays locked, and once the table had to drop a block (a shard holds
+/// at most [[PROF_LIVE_MAX_LIVE]] at once), since the sum would then be too low. Cells ([[cell_alloc_aligned]],
+/// [[cell_alloc_native]], and the ones the compiler allocates for a recursive enum) are not tracked:
+/// their path has to stay deterministic for the interpreter, and a read of this thread's flag word is not.
+@cold
+@overflow(wrap)
+pub fn heap_live_totals() -> std.Option<(u64, u64)> {
+    let ptr = rt_prof_retain_ptr()
+    if ptr == 0 { return .None }
+    let shards = std.rt.atomic_load_at<u64>(ptr + PROF_RET_LIVE_SHARDS, std.sync.Ordering.Acquire)
+    if shards == 0 { return .None }
+    if !prof_hook_enter() { return .None }
+    defer prof_hook_leave()
+    let bytes: u64 = 0
+    let blocks: u64 = 0
+    let dropped: u64 = 0
+    for s: u64 in 0..PROF_LIVE_SHARDS {
+        let sh = shards + (s << PROF_LIVE_SHARD_SHIFT)
+        if !(prof_try_lock_u32(sh + PROF_SHARD_LOCK, PROF_LIVE_LOCK_SPINS, .WithSleep) is .Acquired) { return .None }
+        bytes += rt_load_u64(sh, PROF_SHARD_BYTES)
+        blocks += rt_load_u64(sh, PROF_SHARD_COUNT)
+        dropped += rt_load_u64(sh, PROF_SHARD_DROPPED)
+        prof_unlock_u32(sh + PROF_SHARD_LOCK, PROF_LOCK_UNLOCKED)
+    }
+    if dropped != 0 { .None } else { .Some((bytes, blocks)) }
+}
+
 /// Marks entry into a pool, blocking, or dedicated worker while profiling is active so a concurrent
 /// `std.os.exit` detects unflushed peer TLS deltas even when `ROOT_PROF_LOCK` is uncontended.
 @inline

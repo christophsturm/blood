@@ -17,7 +17,7 @@ Measure first: same machine, one change, old and new runs interleaved.
 
 `blood profile` checks stdout. If it varies, use `--no-checksum`.
 
-In code: `std.perf.now_ns()`, and per-thread `heap_allocs()`, `heap_bytes()` and `buffer_copies()`. Keep a number or `bool` alive with `x.black_box()`.
+Use `std.perf.now_ns()`, `heap_live_bytes()` and per-thread `heap_allocs()`, `heap_bytes()` and `buffer_copies()`. `x.black_box()` keeps a number or `bool` live.
 
 ## Benchmarks
 
