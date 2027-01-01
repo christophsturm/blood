@@ -304,8 +304,8 @@ priv fn sv3_apply_m1_infos(
         for f in info.faults { faults.push(f.clone()) }
         let file = UnitOrigin.path(info.origin)
         let trust = sv3_owner_trust(pkgs, file)
-        let ext_name = external_pkg_name(pkgs, file)
-        let may_be_taken = any_ext && ext_name is .None
+        let external = external_pkg(pkgs, file)
+        let may_be_taken = any_ext && external is .None
         let decl_pkg_slot = if any_ext { dir_pkg_slot(pkgs, file) } else { 0u64 }
         let file_pkg = pkg_id_of_path(ix.pkgs, file)
         let file_slot: Option<u64> = Option<u64>.None
@@ -318,8 +318,8 @@ priv fn sv3_apply_m1_infos(
                 faults.push(LocatedFault { path: file.clone(), span: d.span, diags: [diag] })
                 continue
             }
-            if ext_name is .Some(pkg_name) {
-                if external_foreign_ns_diag(pkg_name, d.key, d.store_name, d.span) is .Some(diag) {
+            if external is .Some(owner) {
+                if external_foreign_ns_diag(owner, d.key, d.store_name, d.span) is .Some(diag) {
                     faults.push(LocatedFault { path: file.clone(), span: d.span, diags: [diag] })
                     continue
                 }

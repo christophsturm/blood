@@ -2450,6 +2450,82 @@ priv fn pkg_test_cached_dep(mut d: Disk, root: str, manifest: str, file: str, bo
     locked
 }
 
+test "compiler release discovery requires provenance and keeps the native sibling grant separate" {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let root = std.os.temp_dir("/tmp", "blood-compiler-release")?
+        defer { pkg_sealed_cleanup(root) }
+        let cache = "$root/cache"
+        let old_cache = std.sys.Env.var("BLOOD_PKG_CACHE") ?? ""
+        let old_repo = std.sys.Env.var("BLOOD_PKG_OFFICIAL_REPO") ?? ""
+        let official = blood.drive.PKG_OFFICIAL_REPO_URL
+        host_setenv("BLOOD_PKG_CACHE", cache)
+        host_setenv("BLOOD_PKG_OFFICIAL_REPO", official)
+        defer {
+            host_setenv("BLOOD_PKG_CACHE", old_cache)
+            host_setenv("BLOOD_PKG_OFFICIAL_REPO", old_repo)
+        }
+        let disk = system_disk()
+        let compiler_tree = pkg_test_cached_dep(mut disk, root,
+            "Package { name: \"blood\", trust: .Compiler, caps: [.Net], deps: [Dep { name: \"diff\" }] }",
+            "parse.blood", "namespace blood; @c_fn(\"tool_diag\") priv fn diag() {}\npub fn parse() -> u64 { diff.value() }")?
+        let sibling_tree = pkg_test_cached_dep(mut disk, root,
+            "Package { name: \"diff\", trust: .Compiler, ffi: Ffi { symbols: [] } }",
+            "value.blood", "namespace diff; pub fn value() -> u64 { 7 }")?
+        let release = LockedDep {
+            name: "blood", path: "compiler", url: official.clone(), hash: compiler_tree.hash,
+            ref: "refs/tags/v${blood.BLOOD_VERSION}", rev: LOCK_COMMIT, commit: LOCK_COMMIT,
+            caps: [.Net], deps: ["diff"], allow_ffi: true, allow_callbacks: ["tool_diag"],
+        }
+        let sibling = LockedDep {
+            name: "diff", path: "pkg/diff", url: official.clone(), hash: sibling_tree.hash,
+            ref: release.ref.clone(), rev: LOCK_COMMIT, commit: LOCK_COMMIT, allow_ffi: true,
+        }
+        let lock = PackageLock { deps: [release.clone(), sibling] }
+        for dep in lock.deps {
+            let (path, receipt) = blood.drive.pkg_git_receipt(cache, dep)
+            pkg_test_put(mut disk, path, receipt)?
+            blood.drive.pkg_ws_member_receipt_write(cache, official, LOCK_COMMIT, dep.name, dep.path)?
+        }
+        let app = """
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "blood", source: .Blood, caps: [.Net], allow_ffi: true, allow_callbacks: ["tool_diag"] }
+        Dep { name: "diff", source: .Blood, allow_ffi: true }
+    ]
+}
+"""
+        let dir = "$root/app"
+        disk_make_dir(mut disk, dir)?
+        pkg_test_put(mut disk, "$dir/package.blood", app)?
+        pkg_test_put(mut disk, "$dir/main.blood", "namespace app; fn main() -> u64 { blood.parse() }")?
+        pkg_test_put(mut disk, "$dir/package.lock", render_package_lock(lock))?
+        assert pkg_test_check_err(mut disk, dir, pkg_decode(app)?, lock) != ""
+        blood.drive.pkg_official_tag_receipt_write(cache, official, release.ref, LOCK_COMMIT)?
+        let missing_callback = lock.clone()
+        missing_callback.deps[0].allow_callbacks = []
+        assert pkg_test_check_err(mut disk, dir, pkg_decode(app)?, missing_callback).contains("tool_diag")
+        let program = pkg_discover(mut disk, dir)?
+        assert program.pkgs.len() == 3
+        let tool = program.pkgs[1]
+        assert tool.is_external && !tool.is_root && tool.is_vouched_compiler()
+        assert !tool.allow_ffi && tool.allow_ffi_deps.is_empty()
+        assert tool.deps == ["diff"]
+        assert program.pkgs[2].trust is .User && program.pkgs[2].allow_ffi
+        let denied = pkg_decode(app)?
+        let pure = DepSpec { name: "diff" }
+        assert pkg_compiler_sibling(denied, release, pure) is .Direct
+        assert pkg_compiler_sibling(denied, lock.deps[1], pure) is .Ordinary
+        assert pkg_compiler_sibling(denied, release, DepSpec { name: "diff", allow_ffi: true }) is .Ordinary
+        denied.deps[1].allow_ffi = false
+        assert pkg_test_check_err(mut disk, dir, denied, lock) != ""
+        denied.deps = [denied.deps[0].clone()]
+        assert pkg_compiler_sibling(denied, release, pure) is .NeedsDirectDep
+        host_setenv("BLOOD_PKG_OFFICIAL_REPO", "https://mirror.invalid/blood.git")
+        assert pkg_test_check_err(mut disk, dir, pkg_decode(app)?, lock).contains("reserved")
+    }
+}
+
 test "a verified cached dependency loads directly from the package cache without creating .blood/pkgs" {
     provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
         let root = std.os.temp_dir("/tmp", "b2-pkg-cache-load")?

@@ -132,13 +132,19 @@ priv fn is_compiler_root(root: str) -> bool {
     (root == "compiler" || root.starts_with("compiler/")) && path_is_clean_rel(root)
 }
 
-/// Whether `m` is a vouched, non-external `Compiler` package with a clean normalized root under
-/// `compiler/` (`"compiler"` or `"compiler/<subpkg>"`) and an `id` matching that root.
+/// A vouched compiler lives under the local compiler tree or at the verified release's exact
+/// external mount. The loader stamps trust independently of the external manifest.
 pub fn PkgMeta.is_vouched_compiler(m: PkgMeta) -> bool {
-    m.trust is PackageTrust.Compiler
-        && !m.is_external
-        && is_compiler_root(m.root)
-        && m.id == PackageId.of_root(m.root)
+    if !(m.trust is .Compiler) || m.id != PackageId.of_root(m.root) { return false }
+    if !m.is_external { return is_compiler_root(m.root) }
+    !m.is_root && !m.allow_ffi && m.name == "blood"
+        && blood.drive_core.pkg_external_split(m.root) is .Some(p) && p.inner is .None
+}
+
+/// Fetched user code is bounded by the root's grant, including through generated bodies.
+/// The vouched compiler is a platform package even when mounted outside the checkout.
+pub fn PkgMeta.is_external_user(m: PkgMeta) -> bool {
+    m.is_external && !m.is_vouched_compiler()
 }
 
 /// Whether `m` may be granted as a direct `allow_ffi: true` dependency: an FFI-enabled `User`

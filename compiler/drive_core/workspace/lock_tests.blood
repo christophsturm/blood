@@ -1080,7 +1080,7 @@ priv const LT_THEIRS: str = "https://example.com/theirs.git"
 
 priv fn lt_names_refused(deps: Vec<(str, str)>) -> bool fails { WorkspaceFault } {
     let lock = PackageLock { deps: [LockedDep { name: d.0.clone(), url: d.1.clone(), hash: LOCK_H1 } for d in deps] }
-    try { pkg_locked_names_ok(lock)?; false } catch {
+    try { let _ = pkg_locked_names_ok(PackageManifest { name: "" }, lock, LT_OURS)?; false } catch {
         WorkspaceFault.Malformed { .. } => true
         _ => ?
     }
@@ -1097,6 +1097,38 @@ test "locked package names reject uppercase, non-ASCII, reserved roots, and cros
     assert lt_names_refused([("http", ""), ("http.url", "")])?
     assert !lt_names_refused([("ui", LT_OURS), ("ui.app", LT_OURS), ("tls", LT_OURS), ("tls.io", LT_OURS)])?
     assert !lt_names_refused([("url", LT_OURS), ("blood_core", LT_THEIRS), ("strings", LT_THEIRS), ("h3", LT_THEIRS)])?
+}
+
+test "only a direct official compiler release can claim the reserved package name" {
+    let official = blood.drive.PKG_OFFICIAL_REPO_URL
+    let release = LockedDep {
+        name: "blood", path: "compiler", url: official.clone(), hash: LOCK_H1,
+        ref: "refs/tags/v${blood.BLOOD_VERSION}", rev: LOCK_COMMIT, commit: LOCK_COMMIT,
+    }
+    let edge = DepSpec { name: "blood", source: .Blood, caps: [.Net] }
+    let app = PackageManifest { name: "app", deps: [edge] }
+    assert pkg_compiler_source(app, release, official)
+    assert !pkg_compiler_source(app, release, LT_THEIRS)
+    assert !pkg_compiler_source(PackageManifest { name: "app" }, release, official)
+    let git = DepSpec { name: "blood", source: .Git { url: official.clone(), path: "compiler", tag: "v${blood.BLOOD_VERSION}" } }
+    assert !pkg_compiler_source(PackageManifest { name: "app", deps: [git] }, release, official)
+    for wrong in [
+        LockedDep { url: LT_THEIRS, ..release.clone() },
+        LockedDep { path: "pkg/blood", ..release.clone() },
+        LockedDep { name: "compiler", ..release.clone() },
+        LockedDep { ref: "refs/heads/dev", ..release.clone() },
+        LockedDep { ref: "", ..release.clone() },
+        LockedDep { rev: "HEAD", ..release.clone() },
+        LockedDep { test_only: true, ..release.clone() },
+    ] {
+        assert !pkg_compiler_source(app, wrong, official)
+    }
+    let alias = LockedDep { name: "syntax.gen", hash: LOCK_H2, url: official.clone() }
+    assert (try pkg_locked_names_ok(app, PackageLock { deps: [alias, release] }, official)).is_err()
+    let .Some(dir) = pkg_external_key(LOCK_H1) else { assert false; return }
+    let forged = PkgFound { dir, manifest: PackageManifest { name: "blood", trust: .Compiler } }
+    assert pkg_vouched_trust(forged, true) is .User
+    assert lt_gate_refused([], [forged])?
 }
 
 priv fn lt_gate_refused(local_members: Vec<PkgFound>, external: Vec<PkgFound>) -> bool fails { WorkspaceFault } {

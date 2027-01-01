@@ -64,6 +64,8 @@ blood pkg info NAME # locked, workspace, or 1P catalog + sigs
 
 **Publishing:** no central registry. Run `blood new mylib --lib`, push to Git and tag (`git tag v0.1.0 && git push --tags`). Others add `github:owner/mylib@v0.1.0` (`--path` for a subfolder). Put programs like examples in their own workspace member. A `main` in the library package needs its access granted wherever fetched, and one providing a host layer like `std.tasks.Tasks.Live` is refused there.
 
+[Use the compiler from a tool](../compiler-package.md) via `.Blood`.
+
 ## Compiler version
 
 `toolchain: "X.Y.Z"` pins the compiler (no `v`; if too old, the error names the oldest allowed). Put it in `workspace.blood`, or standalone `package.blood`. `blood` searches upward, switches before loading, and prompts before downloading.

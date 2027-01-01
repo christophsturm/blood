@@ -39,18 +39,19 @@ priv fn is_ns_or_child(name: str, ns: str) -> bool {
     name.len >= ns.len && name.starts_with(ns) && (name.len == ns.len || name.byte(ns.len) == '.')
 }
 
-priv fn is_compiler_ns(name: str) -> bool {
+/// Namespace roots owned by the compiler package, including the syntax model.
+pub fn is_compiler_ns(name: str) -> bool {
     is_ns_or_child(name, "blood") || is_ns_or_child(name, "compiler") || is_ns_or_child(name, "syntax")
 }
 
 /// Whether the definition bound as `home` (a binding name, private or not) from `path` is the
-/// compiler's own: a `compiler/` file whose home is in `COMPILER_NS` *and* whose package the
-/// load's `PKG1` vouches as `Compiler`. A package vouched anything else is never the compiler's,
-/// whatever its path spells; a `blood.` namespace is a user repo's to write, so `None` (a caller with
-/// no package table: a fixture) keeps the namespace rule alone and `Some` binds it.
+/// compiler's own. The local tree permits fixtures with no package table. A cache mount always
+/// needs the loader's explicit compiler vouch, even when the file declares a compiler namespace.
 priv fn is_compiler_def(path: str, home: str, trust: Option<blood.PackageTrust>) -> bool {
     if trust is .Some(t) && !(t is blood.PackageTrust.Compiler) { return false }
-    is_compiler_path(path) && is_compiler_ns(blood.ingest.vis_label(home))
+    if !is_compiler_ns(blood.ingest.vis_label(home)) { return false }
+    is_compiler_path(path) || (trust is .Some(.Compiler)
+        && blood.drive_core.pkg_external_split(path) is .Some(p) && p.inner is .Some)
 }
 
 /// Effective inherited namespace for a source unit: a non-empty `default_ns` override takes
@@ -86,8 +87,7 @@ priv fn std_realm_ns(ns: str) -> bool {
 priv fn std_binding(c: Ctx, name: str) -> Option<blood.Hash> { c.names.bindings.get_cloned_str("std.$name") }
 /// Law S1/S3/S4: the tree a definition's file belongs to. `Std` is the standard library and
 /// `Compiler` the compiler's own program, the only code that may name `std.rt.*` and write `@intrinsic`
-/// (`compiler/`, whose only ingested writer today is this repo — a package's files
-/// must land under its package root, or this rule must key off that package id); `User` is an
+/// (local `compiler/` or the verified release). `User` is an
 /// application, a dependency, or a caller that cannot name the file (""). Only `Std` and
 /// `Compiler` may bridge the platform, so an unknown file fails closed, never open.
 @derive(Copy)
@@ -95,19 +95,12 @@ pub enum Realm { Std, Compiler, User }
 pub fn realm_file(path: str) -> Realm {
     if is_std_path(path) { Realm.Std } else if is_compiler_path(path) { Realm.Compiler } else { Realm.User }
 }
-/// `realm_file` for a definition whose home binding is known: a `compiler/` file is `Compiler` only
-/// when it binds into the compiler's namespaces (`is_compiler_def`) under a package `trust` the
-/// load's `PKG1` vouches as `Compiler`, so a user project's `compiler/` folder never claims compiler
-/// trust. Each bridging tree needs its own vouch: a `std/` file is `Std` only under `Std` trust, a
-/// `compiler/` file `Compiler` only under `Compiler` trust, and any other pairing is `User`, so a
-/// package never borrows the other tree's trust by its path. `None` is a caller
-/// with no package table: the namespace rule alone.
+/// Classify a definition by its file, binding and load-vouched package. A cache path alone
+/// always gives `User`. Neither platform package may borrow the other's trust by its path.
 pub fn realm_def_trusted(path: str, home: str, trust: Option<blood.PackageTrust>) -> Realm {
-    match realm_file(path) {
-        Realm.Std => if trust is .Some(t) && !(t is blood.PackageTrust.Std) { Realm.User } else { Realm.Std }
-        Realm.Compiler => if is_compiler_def(path, home, trust) { Realm.Compiler } else { Realm.User }
-        Realm.User => Realm.User
-    }
+    if is_std_path(path) && (trust is .None || trust is .Some(.Std)) { return .Std }
+    if is_compiler_def(path, home, trust) { return .Compiler }
+    .User
 }
 /// Law S1: only the standard library and the compiler itself are home to the platform bridge.
 pub fn realm_bridges(r: Realm) -> bool { r is Realm.Std || r is Realm.Compiler }

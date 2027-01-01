@@ -383,21 +383,23 @@ pub fn pkg_manifest_refusal_text(err: blood.drive.ManifestRefusal) -> str {
 
 /// Reject a fetched external package whose name is malformed or starts with any reserved
 /// compiler, std, or built-in head (`PKG_BUILTIN_HEADS`).
-priv fn pkg_check_external_name_entry(ext_dir: str, ext_name: str) fails { blood.drive.ManifestRefusal } {
+priv fn pkg_check_external_name_entry(f: PkgFound) fails { blood.drive.ManifestRefusal } {
+    let ext_name = f.manifest.name
+    if pkg_is_verified_compiler(f) { return }
     if pkg_external_name_refusal(ext_name) is Option.Some(_) {
         let first = match pkg_reserved_external_head(ext_name) {
             Option.Some(root_ns) => "reserved namespace `$root_ns`"
             Option.None => "invalid external package name"
         }
-        fail blood.drive.ManifestRefusal.ClaimedTwice { path: "package `$ext_name`", first, second: pkg_manifest_name(ext_dir) }
+        fail blood.drive.ManifestRefusal.ClaimedTwice { path: "package `$ext_name`", first, second: pkg_manifest_name(f.dir) }
     }
 }
 
 /// Reject a fetched external package whose name equals, nests under, or encloses a local package.
 priv fn pkg_check_external_against_local(ext_dir: str, ext_name: str, local_dir: str, local_name: str) fails { blood.drive.ManifestRefusal } {
     if local_name == "" { return }
-    if ext_name == local_name {
-        fail blood.drive.ManifestRefusal.ClaimedTwice { path: "package `$ext_name`", first: pkg_manifest_name(local_dir), second: pkg_manifest_name(ext_dir) }
+    if ext_name == local_name || (ext_name == "blood" && blood.resolve.is_compiler_ns(local_name)) {
+        fail blood.drive.ManifestRefusal.ClaimedTwice { path: "package `$local_name`", first: pkg_manifest_name(local_dir), second: pkg_manifest_name(ext_dir) }
     }
     if blood.pkg_name_under(ext_name, local_name) {
         fail blood.drive.ManifestRefusal.ClaimedTwice { path: "names under `$local_name.`", first: pkg_manifest_name(local_dir), second: pkg_manifest_name(ext_dir) }
@@ -421,7 +423,7 @@ priv fn pkg_check_member_entries(found: Vec<PkgFound>) -> Vec<blood.PackageId> f
             if found[k].manifest.name == f.manifest.name { fail blood.drive.ManifestRefusal.ClaimedTwice { path: "package `${f.manifest.name}`", first: pkg_manifest_name(found[k].dir), second: pkg_manifest_name(f.dir) } }
         }
         if pkg_external_dir(f.dir) {
-            pkg_check_external_name_entry(f.dir, f.manifest.name)?
+            pkg_check_external_name_entry(f)?
             for k in 0..found.len() {
                 if k == i || pkg_external_dir(found[k].dir) { continue }
                 pkg_check_external_against_local(f.dir, f.manifest.name, found[k].dir, found[k].manifest.name)?
@@ -709,7 +711,7 @@ priv fn pkg_table(found: Vec<PkgFound>, vouched: bool, root: Option<PackageManif
         let src = pkg_src(f.dir, f.manifest.src)
         let id = ids[i]
         let entry = entries[i].clone()
-        let trust = pkg_vouched_trust(src, f.manifest.trust, vouched)
+        let trust = pkg_vouched_trust(f, vouched)
         let is_external = pkg_external_dir(f.dir)
         let caps = pkg_caps_declared(f.dir, f.manifest.caps)
         let test_caps = pkg_test_caps_declared(f.dir, f.manifest.test_caps)
@@ -1056,9 +1058,12 @@ priv fn pkg_grant_unowned_why(via: Vec<str>, target: view str) -> str {
     "grant for ${target}: via ${std.text.join(via, " -> ")} does not own the locked revision along the chain (selected by another dependency edge)"
 }
 
-/// A member's `trust` as the root vouches for it: the claim holds only where a root `workspace.blood`
-/// named the member and the tree that realm names holds it, and `User` everywhere else.
-priv fn pkg_vouched_trust(root: str, claim: blood.PackageTrust, vouched: bool) -> blood.PackageTrust {
+/// A workspace vouches only for local members in their own platform trees. Fetched packages
+/// never vouch for themselves. Only the verified compiler release receives compiler authority.
+priv fn pkg_vouched_trust(f: PkgFound, vouched: bool) -> blood.PackageTrust {
+    if pkg_is_verified_compiler(f) { return .Compiler }
+    let root = pkg_src(f.dir, f.manifest.src)
+    let claim = f.manifest.trust
     if vouched && pkg_trust_root_ok(root, claim) { claim } else { blood.PackageTrust.User }
 }
 

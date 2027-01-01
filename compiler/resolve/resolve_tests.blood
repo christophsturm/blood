@@ -200,6 +200,22 @@ test "resolve a type parameter named u64 takes the written type before the built
     assert match plain.d.types[q.id] { std.meta.TyNode.Scalar { kind } => kind is std.meta.Scalar.U64, _ => false }
 }
 
+test "compiler release paths require a vouched package and a compiler binding" {
+    let root = ".blood/pkgs/1111111111111111111111111111111111111111111111111111111111111111"
+    let path = "$root/parse.blood"
+    assert realm_file(path) is .User
+    for label in ["blood.parse", "syntax.Node", "compiler.run"] {
+        assert realm_def_trusted(path, label, .None) is .User
+        assert realm_def_trusted(path, label, .Some(.User)) is .User
+        assert realm_def_trusted(path, label, .Some(.Std)) is .User
+        assert realm_def_trusted(path, label, .Some(.Compiler)) is .Compiler
+    }
+    assert realm_def_trusted(path, "std.rt.fake", .Some(.Compiler)) is .User
+    for bad in [root, "$root/../evil.blood", ".blood/pkgs/fake/evil.blood", "pkg/evil.blood"] {
+        assert realm_def_trusted(bad, "blood.parse", .Some(.Compiler)) is .User
+    }
+}
+
 test "a compiler/ file writing namespace std.* is no std or compiler realm, so Laws S1/S3/S4 hold" {
     assert !in_std_realm_trusted("std.evil", "std.evil", "compiler/evil.blood", Option.None) && !in_std_realm_trusted("std.rt", "", "compiler/evil.blood", Option.None)
     assert !in_std_realm_trusted("std.evil", "std.evil", "apps/x.blood", Option.None)

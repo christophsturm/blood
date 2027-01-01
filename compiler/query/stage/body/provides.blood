@@ -539,7 +539,7 @@ priv fn body_package_grant<R: blood_core.Reads + FrontReads>(
 ) -> PackageGrant fails { blood_core.ReadFault } {
     if package_cache.get_cloned_str(package) is .Some(cached) { return cached }
     let grant: PackageGrant = match FrontReads.pkg_meta(mut ctx, package)? {
-        .Some(meta) => if meta.is_external {
+        .Some(meta) => if meta.is_external_user() {
             .External(entry_root_ceiling(.Some(meta)))
         } else if is_vouched_std_meta(package, .Some(meta)) {
             .VouchedStd
