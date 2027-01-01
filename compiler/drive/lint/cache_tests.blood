@@ -453,6 +453,52 @@ test "K2 lint bypasses k2-lint-cache under BLOOD_VERIFY, BLOOD_NO_VERDICT_CACHE=
     }
 }
 
+test "consumer check and lint demand reached compiler bodies and honor explicit targets on a warm head" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "lint-compiler")?
+        defer { pkg_git_remove_tree(dir) }
+        let cache = "$dir/cache"
+        let saved = bp_save_env(["BLOOD_PKG_CACHE", "BLOOD_PKG_OFFICIAL_REPO"])
+        defer { bp_restore_env(saved) }
+        blood.drive_core.host_setenv("BLOOD_PKG_CACHE", cache)
+        blood.drive_core.host_setenv("BLOOD_PKG_OFFICIAL_REPO", PKG_OFFICIAL_REPO_URL)
+        let app = "$dir/app"
+        let db = "$dir/db"
+        let id = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 1, b: 4, c: 1, d: 10 }, "")?
+        b2b_put(dir, "tree/package.blood", "Package { name: \"blood\", trust: .Compiler }\n")
+        b2b_put(dir, "tree/api.blood", "namespace blood\npub fn ok() -> u64 { 7 }\n")
+        b2b_put(dir, "tree/other.blood", "namespace blood\npub fn incompatible() -> u64 { \"bad\" }\n")
+        let hex = pkg_tree_at("$dir/tree")?.hex()
+        std.sys.Fs.make_dir_all(cache)?
+        std.os.rename("$dir/tree", "$cache/$hex")?
+        let release = blood.drive_core.LockedDep {
+            name: "blood", path: "compiler", url: PKG_OFFICIAL_REPO_URL, hash: "blake3:$hex",
+            ref: "refs/tags/v0.0.29", rev: pcli_sha("b"), commit: pcli_sha("b"),
+        }
+        let (path, receipt) = pkg_git_receipt(cache, release)
+        pf_write(path, receipt)
+        pkg_ws_member_receipt_write(cache, release.url, release.rev, release.name, release.path)?
+        pkg_official_tag_receipt_write(cache, release.url, release.ref, release.rev)?
+        b2b_put(app, "package.blood", "Package { name: \"tool\", deps: [Dep { name: \"blood\", source: .Blood { version: \"0.0.29\" } }] }\n")
+        b2b_put(app, "package.lock", blood.drive_core.render_package_lock(blood.drive_core.PackageLock { deps: [release] }))
+        b2b_put(app, "main.blood", "namespace tool\npub fn main() -> u64 { blood.ok() }\n")
+        let lint = b2b_inv(db, .Lint { targets: [], fix: .None })
+        let symbol = b2b_inv(db, .Lint { targets: ["tool.main"], fix: .None })
+        assert b2b_lint(app, symbol, id).code == 0
+        assert b2b_check(app, db, id).code == 0
+        assert b2b_lint(app, lint, id).code == 0
+        assert b2b_lint(app, lint, id).code == 0
+        let explicit = b2b_lint(app, b2b_inv(db, .Lint { targets: ["blood"], fix: .None }), id)
+        assert explicit.code != 0 && explicit.text.contains("incompatible")
+        let invalid = b2b_lint(app, b2b_inv(db, .Lint { targets: ["blood.incompatible"], fix: .None }), id)
+        assert invalid.code != 0 && invalid.text.contains("incompatible")
+        b2b_put(app, "main.blood", "namespace tool\npub fn main() -> u64 { blood.incompatible() }\n")
+        let reached = b2b_check(app, db, id)
+        assert reached.code != 0 && reached.text.contains("incompatible")
+        assert b2b_lint(app, lint, id).code != 0
+    }
+}
+
 test "K2 targeted lint scopes to library targets without checking unrelated packages, keeps unwired_export on binaries, and invalidates cache on line shifts" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = lc_quiet()
@@ -1237,7 +1283,7 @@ test "K2 bare lint prep falls back on unverified, non-reusable and catalog-less 
             .Err(why) => fail blood.drive_core.Corrupt { what: why, at: 0 }
         }
         let pin = blood.query.CacheStamp.of(pin_owner)
-        match qv2_b2b_reusable_lint_scope(seal, pin, req.clone(), false) {
+        match qv2_b2b_reusable_lint_scope(seal, pin, req.clone()) {
             Option.Some(scope) => match scope {
                 blood.query.QueryScope.Workspace(items) => assert items.len() == 0u64,
                 _ => fail blood.drive_core.Corrupt { what: "expected Workspace scope for bare seal", at: 0 }
@@ -1248,8 +1294,9 @@ test "K2 bare lint prep falls back on unverified, non-reusable and catalog-less 
         let mounted_req = blood.query.QueryRequest { durable: ["std"], ..req.clone() }
         let def_cov = blood.query.seal_coverage(blood.query.QueryRequest { scope: blood.query.QueryScope.Default(["std"]), ..mounted_req.clone() })
         let def_seal = blood.query.QueryIndex { coverage: def_cov, ..seal }
-        assert qv2_b2b_reusable_lint_scope(def_seal, pin, mounted_req.clone(), false) is Option.None
-        match qv2_b2b_reusable_lint_scope(def_seal, pin, mounted_req.clone(), true) {
+        assert qv2_b2b_reusable_lint_scope(def_seal, pin, mounted_req.clone()) is Option.None
+        mounted_req.scope = .Default(["std"])
+        match qv2_b2b_reusable_lint_scope(def_seal, pin, mounted_req.clone()) {
             Option.Some(scope) => match scope {
                 blood.query.QueryScope.Default(durable) => assert durable.len() == 1u64 && durable[0] == "std",
                 _ => fail blood.drive_core.Corrupt { what: "expected Default scope for mounted std", at: 0 }
@@ -1259,8 +1306,8 @@ test "K2 bare lint prep falls back on unverified, non-reusable and catalog-less 
         // A partial single-root/empty-root scope is never reusable for bare lint.
         let partial_cov = blood.query.seal_coverage(blood.query.QueryRequest { scope: blood.query.QueryScope.Roots([]), ..req.clone() })
         let partial_seal = blood.query.QueryIndex { coverage: partial_cov, ..seal }
-        assert qv2_b2b_reusable_lint_scope(partial_seal, pin, req.clone(), false) is Option.None
-        assert qv2_b2b_reusable_lint_scope(partial_seal, pin, req.clone(), true) is Option.None
+        assert qv2_b2b_reusable_lint_scope(partial_seal, pin, req.clone()) is Option.None
+        assert qv2_b2b_reusable_lint_scope(partial_seal, pin, mounted_req) is Option.None
         // 1. An unverified seal falls back before reading blood-lint.json (malformed config still returns Fallback).
         b2b_put(root, "blood-lint.json", "{\"allow\": [\"no_such_rule\"]}\n")
         assert lc_write_head(cache_dir.clone(), blood.query.QueryIndex { unverified_roots: true, ..seal })

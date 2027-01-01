@@ -261,12 +261,13 @@ pub struct FfiSpec {
 }
 
 /// Where a dependency comes from: a workspace member by name (`.Workspace`), an official
-/// toolchain-lockstep Blood package (`.Blood`), a local path (`.Path`), or a Git remote (`.Git`,
+/// Blood release (`.Blood` defaults to the toolchain, `version` selects `stable` or X.Y.Z),
+/// a local path (`.Path`), or a Git remote (`.Git`,
 /// with `url`, at most one selector `rev`/`tag`/`branch`, optional `version`/`hash`, and optional
 /// confined subdirectory `path`).
 pub enum DepSource {
     Workspace
-    Blood
+    Blood { version: str = "" }
     Path { path: str }
     Git { url: str = "", rev: str = "", tag: str = "", branch: str = "", version: str = "", hash: str = "", path: str = "" }
 }
@@ -298,7 +299,7 @@ pub fn DepSpec.is_builtin_workspace_std(d: DepSpec) -> bool {
 }
 
 /// Origin a root [[Grant]] binds its approved transitive dependency to: `.Blood` for an official
-/// lockstep package (or its `.Workspace` sibling), or `.Git { url, path }` for a Git repository
+/// release package (or its `.Workspace` sibling), or `.Git { url, path }` for a Git repository
 /// and optional subdirectory (exact revision and tree-hash pins remain in `package.lock`).
 @derive(Eq)
 pub enum GrantSource {
@@ -1130,6 +1131,12 @@ priv fn pkg_windows(tree: blood.Surface, fields: Vec<blood.SurfaceExprField>) ->
     })
 }
 
+priv fn pkg_check_release(version: str, at: blood.TextSpan) fails { ManifestError } {
+    if version != "stable" && pkg_stable_version(version) is .None {
+        fail .WrongShape { at, field: "version", want: "stable or a release version X.Y.Z without a leading v" }
+    }
+}
+
 /// Parse and validate a `Dep.source` expression (`DepSource` enum, matching `DepSpec` 1-to-1).
 priv fn pkg_dep_source(tree: blood.Surface, id: blood.SurfaceExprId) -> DepSource fails { ManifestError } {
     let e = tree.exprs[id.index()]
@@ -1151,7 +1158,13 @@ priv fn pkg_dep_source(tree: blood.Surface, id: blood.SurfaceExprId) -> DepSourc
             let .Some(variant) = pkg_variant_head(tree, head, "DepSource") else {
                 fail ManifestError.WrongShape { at, field: "source", want: want_source }
             }
-            if variant == "Workspace" || variant == "Blood" {
+            if variant == "Blood" {
+                let sfields = pkg_check_fields(tree, fields, "DepSource.Blood", ["version"])?
+                let version = pkg_text(tree, pkg_need(tree, id, sfields, "DepSource.Blood", "version")?, "version")?
+                pkg_check_release(version, at)?
+                return .Blood { version }
+            }
+            if variant == "Workspace" {
                 fail ManifestError.WrongShape { at, field: "source", want: ".${variant} (takes no fields)" }
             }
             if variant == "Path" {

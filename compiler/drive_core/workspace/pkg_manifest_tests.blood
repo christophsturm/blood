@@ -2473,7 +2473,7 @@ test "compiler release discovery requires provenance and keeps the native siblin
             "value.blood", "namespace diff; pub fn value() -> u64 { 7 }")?
         let release = LockedDep {
             name: "blood", path: "compiler", url: official.clone(), hash: compiler_tree.hash,
-            ref: "refs/tags/v${blood.BLOOD_VERSION}", rev: LOCK_COMMIT, commit: LOCK_COMMIT,
+            ref: "refs/tags/v0.0.29", rev: LOCK_COMMIT, commit: LOCK_COMMIT,
             caps: [.Net], deps: ["diff"], allow_ffi: true, allow_callbacks: ["tool_diag"],
         }
         let sibling = LockedDep {
@@ -2490,8 +2490,8 @@ test "compiler release discovery requires provenance and keeps the native siblin
 Package {
     name: "app"
     deps: [
-        Dep { name: "blood", source: .Blood, caps: [.Net], allow_ffi: true, allow_callbacks: ["tool_diag"] }
-        Dep { name: "diff", source: .Blood, allow_ffi: true }
+        Dep { name: "blood", source: .Blood { version: "stable" }, caps: [.Net], allow_ffi: true, allow_callbacks: ["tool_diag"] }
+        Dep { name: "diff", source: .Blood { version: "stable" }, allow_ffi: true }
     ]
 }
 """

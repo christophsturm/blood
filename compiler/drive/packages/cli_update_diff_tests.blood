@@ -42,6 +42,70 @@ priv fn pcli_dry_update(dir: str, name: str, fmt: blood.diag.RenderFormat) -> bl
     exec_pkg_from_with_opts(dir, .Update { req: PkgUpdateRequest { name: .Some(name.clone()), dry_run: true } }, false, false, fmt)
 }
 
+test "pkg cli: stable Blood resolves once and updates shared siblings together" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.os.temp_dir("/tmp", "pkg-stable")?
+        defer { pkg_git_remove_tree(root) }
+        let guard = pcli_env_enter("$root/cache", .None)
+        defer { pcli_env_restore(guard) }
+        let old = std.sys.Env.var("BLOOD_PKG_OFFICIAL_REPO")
+        defer { pcli_restore_env("BLOOD_PKG_OFFICIAL_REPO", old) }
+        let repo = "$root/official"
+        blood.drive_core.host_setenv("BLOOD_PKG_OFFICIAL_REPO", "file://$repo")
+        std.sys.Fs.make_dir_all("$repo/pkg/parser")?
+        std.sys.Fs.make_dir_all("$repo/pkg/diff")?
+        pf_write("$repo/workspace.blood", "Workspace { members: [\"pkg/**\"] }\n")
+        pf_write("$repo/pkg/parser/package.blood", "Package { name: \"parser\", deps: [Dep { name: \"diff\" }] }\n")
+        pf_write("$repo/pkg/parser/p.blood", "namespace parser; pub fn run() -> u64 { diff.value() }\n")
+        pf_write("$repo/pkg/diff/package.blood", "Package { name: \"diff\" }\n")
+        pf_write("$repo/pkg/diff/d.blood", "namespace diff; pub fn value() -> u64 { 1 }\n")
+        let _ = pkg_process("/usr/bin/env", ["git", "init", "-b", "main", "--", repo.clone()])?
+        pcli_add_files_and_commit(repo, "first", "v0.9.9")?
+        let first = pcli_git_head(repo)?
+        pcli_git_tag_head(repo, "v1.0.0-rc.1")?
+        let app = "$root/app"
+        std.sys.Fs.make_dir_all(app)?
+        let manifest = """
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "parser", source: .Blood { version: "stable" } }
+        Dep { name: "diff", source: .Blood { version: "stable" } }
+    ]
+}
+"""
+        pf_write("$app/package.blood", manifest)
+        assert exec_pkg_from_with_opts(app, .Lock, false, true, .Compact).code != 0
+        assert exec_pkg_from_with_opts(app, .Lock, false, false, .Compact).code == 0
+        let before = pcli_read("$app/package.lock")
+        let initial = blood.drive_core.parse_package_lock(before)?
+        assert initial.deps.len() == 2
+        for d in initial.deps {
+            assert d.ref == "refs/tags/v0.9.9" && d.rev == first && d.commit == first
+        }
+        pf_write("$repo/pkg/diff/d.blood", "namespace diff; pub fn value() -> u64 { 2 }\n")
+        pcli_add_files_and_commit(repo, "second", "v0.10.0")?
+        let second = pcli_git_head(repo)?
+        let update = PkgRequest.Update { req: PkgUpdateRequest { name: .Some("parser") } }
+        assert exec_pkg_from_with_opts(app, .Lock, false, false, .Compact).code == 0
+        assert exec_pkg_from_with_opts(app, .Fetch { dry_run: false }, true, true, .Compact).code == 0
+        assert exec_pkg_from_with_opts(app, update, false, true, .Compact).code == 0
+        assert pcli_read("$app/package.lock") == before
+        assert exec_pkg_from_with_opts(app, update, false, false, .Compact).code == 0
+        let after = pcli_read("$app/package.lock")
+        let refreshed = blood.drive_core.parse_package_lock(after)?
+        assert refreshed.deps.len() == 2 && first != second
+        for d in refreshed.deps {
+            assert d.ref == "refs/tags/v0.10.0" && d.rev == second && d.commit == second
+            assert pkg_official_tag_receipt_matches("$root/cache", d)
+        }
+        pf_write("$app/package.blood", std.text.replace(manifest, "stable", "0.9.9"))
+        assert exec_pkg_from_with_opts(app, .Fetch { dry_run: false }, true, true, .Compact).code != 0
+        assert exec_pkg_from_with_opts(app, .Update { req: PkgUpdateRequest {} }, false, false, .Compact).code == 0
+        assert pcli_read("$app/package.lock") == before
+    }
+}
+
 test "pkg cli: update --dry-run reports requested capability, ffi, callback, and transitive via diffs" {
     provide { std.os.Libc, std.sys.SystemFs } {
         let root = std.os.temp_dir("/tmp", "pkg-cli-upd-diff")?

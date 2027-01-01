@@ -1,6 +1,14 @@
 /// Offline deterministic tests for `compiler/drive/pkg_git/`.
 namespace blood.drive;
 
+test "stable Blood release lookup compares complete numeric tags and excludes prereleases" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let invalid = "$sha\trefs/heads/v90.0.0\n$sha\trefs/tags/v3.0.0-rc.2\n$sha\trefs/tags/v01.0.0\n$sha\trefs/tags/v8.0.0^{}\nbad\trefs/tags/v5.0.0"
+    assert (try pkg_latest_stable_ref(invalid)).is_err()
+    let tags = "$sha\trefs/tags/v0.10.0\n$sha\trefs/tags/v0.9.9\n$sha\trefs/tags/v0.9.10\n$invalid"
+    assert pkg_latest_stable_ref(tags)? == "refs/tags/v0.10.0"
+}
+
 priv fn git_cache_write_file(path: str, text: str) needs { std.os.Libc } fails { std.sys.IoError } {
     provide { std.sys.SystemFs } {
         std.sys.Fs.write(path, [text.byte(i) for i in 0..text.len()])?

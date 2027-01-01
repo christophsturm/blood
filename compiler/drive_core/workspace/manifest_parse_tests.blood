@@ -586,6 +586,21 @@ test "non-constructor manifest entries name the field, expected tag, and span" {
     assert bad_inner
 }
 
+test "Blood dependency release selectors round trip independently of package versions" {
+    for version in ["stable", "0.0.29"] {
+        let dep = DepSpec { name: "blood", source: .Blood { version: version.clone() } }
+        let text = manifest_render_dep(dep)
+        let pkg = pkg_decode("Package { name: \"tool\", deps: [$text] }")?
+        assert me_source_eq(pkg.deps[0].source, dep.source)
+        assert !me_source_eq(pkg.deps[0].source, .Blood)
+    }
+    for bad in ["", "dev", "latest", "v0.0.29", "0.0", "0.0.029", "1.0.0-beta", "1.2.3+build", "../dev"] {
+        let source = ".Blood { version: \"$bad\" }"
+        let parsed: Option<PackageManifest> = try pkg_decode("Package { name: \"tool\", deps: [Dep { name: \"blood\", source: $source }] }")
+        assert parsed is .None
+    }
+}
+
 test "Grant.source parses Blood and Git origins and rejects missing or invalid forms" {
     let missing = try {
         let _ = pkg_decode("Package { name: \"app\", grants: [Grant { via: [\"http\", \"tls\"], allow_ffi: true }] }\n")?

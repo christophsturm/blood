@@ -1099,6 +1099,40 @@ test "locked package names reject uppercase, non-ASCII, reserved roots, and cros
     assert !lt_names_refused([("url", LT_OURS), ("blood_core", LT_THEIRS), ("strings", LT_THEIRS), ("h3", LT_THEIRS)])?
 }
 
+test "stable siblings share an exact release and only matching selections authorize the compiler" {
+    let official = blood.drive.PKG_OFFICIAL_REPO_URL
+    let compiler = LockedDep {
+        name: "blood", path: "compiler", url: official.clone(), hash: LOCK_H1,
+        ref: "refs/tags/v0.0.29", rev: LOCK_COMMIT, commit: LOCK_COMMIT,
+    }
+    let diff = LockedDep { name: "diff", path: "pkg/diff", hash: LOCK_H2, ..compiler.clone() }
+    let stable = DepSource.Blood { version: "stable" }
+    let root = PackageManifest { name: "app", deps: [
+        DepSpec { name: "blood", source: stable.clone() },
+        DepSpec { name: "diff", source: stable },
+    ] }
+    let lock = PackageLock { deps: [compiler.clone(), diff.clone()] }
+    assert pkg_stable_pin(root, lock)? == .Some(compiler.ref.clone())
+    assert pkg_compiler_source(root, compiler, official)
+    assert !pkg_compiler_source(root, compiler, LT_THEIRS)
+    assert !pkg_compiler_source(root, LockedDep { ref: "refs/tags/v1.0.0-rc", ..compiler.clone() }, official)
+    let exact = root.clone()
+    exact.deps[0].source = .Blood { version: "0.0.29" }
+    assert pkg_compiler_source(exact, compiler, official)
+    assert !lock_is_stale_blood_dep(exact, lock, [], compiler)
+    exact.deps[0].source = .Blood { version: "0.0.28" }
+    assert !pkg_compiler_source(exact, compiler, official)
+    assert !pkg_is_blood_anchored(exact, lock, [], "blood")
+    exact.deps[0].source = .Blood
+    assert pkg_compiler_source(exact, compiler, official) == (blood.BLOOD_VERSION == "0.0.29")
+    let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let different = LockedDep { rev: other.clone(), commit: other, ..diff.clone() }
+    let retagged = LockedDep { ref: "refs/tags/v0.0.28", ..diff }
+    for sibling in [different, retagged] {
+        assert (try pkg_stable_pin(root, PackageLock { deps: [compiler.clone(), sibling.clone()] })).is_err()
+    }
+}
+
 test "only a direct official compiler release can claim the reserved package name" {
     let official = blood.drive.PKG_OFFICIAL_REPO_URL
     let release = LockedDep {

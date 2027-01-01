@@ -380,6 +380,49 @@ pub fn lock_semver(text: str) -> LockSemver fails { ManifestError } {
     }
 }
 
+/// Stable Blood releases use exactly three numeric components.
+priv fn pkg_stable_version(version: str) -> Option<LockSemver> {
+    let .Ok(parsed) = try lock_semver(version) else { return .None }
+    if parsed.pre.is_empty() { .Some(parsed) } else { .None }
+}
+
+/// Parse a complete release ref, rejecting branches, prereleases and peeled tag suffixes.
+pub fn pkg_stable_ref(tag: str) -> Option<LockSemver> {
+    let prefix = "refs/tags/v"
+    if !tag.starts_with(prefix) { return .None }
+    pkg_stable_version(tag[prefix.len()..tag.len()])
+}
+
+/// Direct stable edges select one release together, including across workspace members.
+pub fn pkg_stable_names(root: PackageManifest) -> Set<str> {
+    let names = Set.new<str>()
+    for dep in root.deps {
+        if dep.source is .Blood { version: "stable" } { let _ = names.insert_str_view(dep.name) }
+    }
+    for dep in root.test_deps {
+        if dep.source is .Blood { version: "stable" } { let _ = names.insert_str_view(dep.name) }
+    }
+    names
+}
+
+/// Keep an existing stable selection even on a cold machine. Each member still has to
+/// pass its own source, tag receipt, workspace, commit and content checks.
+pub fn pkg_stable_pin(root: PackageManifest, lock: PackageLock) -> Option<str> fails { ManifestError } {
+    let names = pkg_stable_names(root)
+    if names.is_empty() { return .None }
+    let pin: Option<str> = .None
+    let commit = ""
+    for d in lock.deps {
+        if !names.contains_str(d.name) || !lock_is_official_entry(d) || pkg_stable_ref(d.ref) is .None { continue }
+        if pin is .Some(tag) && (d.ref != tag || d.rev != commit) {
+            fail .LockRefused { dep: d.name.clone(), what: "stable Blood packages must share a release tag and commit; run blood pkg update" }
+        }
+        pin = .Some(d.ref.clone())
+        commit = d.rev.clone()
+    }
+    pin
+}
+
 /// Whether `a` has strictly higher SemVer 2.0 precedence than `b`.
 pub fn lock_later(a: LockSemver, b: LockSemver) -> bool {
     if a.major != b.major { return a.major > b.major }
@@ -725,7 +768,7 @@ priv fn grant_source_matches(source: GrantSource, d: LockedDep) -> bool {
     match source {
         GrantSource.Blood => {
             let want_ref = "refs/tags/v${blood.BLOOD_VERSION}"
-            lock_is_official_entry(d) && (d.ref == "" || d.ref == want_ref)
+            lock_is_official_entry(d) && (d.ref == "" || d.ref == want_ref || pkg_stable_ref(d.ref) is .Some)
         }
         GrantSource.Git { url, path } => {
             url != "" && d.url != "" && url == d.url && path == d.path
@@ -765,11 +808,13 @@ priv fn lock_found_complete(lock: PackageLock, found: Vec<PkgFound>) -> bool {
     true
 }
 
-priv fn lock_seed_blood_anchors(edges: Vec<DepSpec>, lock: PackageLock, want_ref: str, mut anchored: Set<str>, mut work: Vec<str>) {
+priv fn lock_seed_blood_anchors(edges: Vec<DepSpec>, lock: PackageLock, stale_ref: str, mut anchored: Set<str>, mut work: Vec<str>) {
     for e in edges {
-        if !(e.source is DepSource.Blood) { continue }
+        let .Blood { version } = e.source else { continue }
         for d in lock.deps {
-            if d.name == e.name && lock_is_official_entry(d) && d.ref == want_ref {
+            if d.name != e.name || !lock_is_official_entry(d) { continue }
+            // Only the upgrade hint can seed a plain .Blood edge from an older toolchain.
+            if pkg_edge_owns_locked_pin(.None, e, d) || (version == "" && stale_ref != "" && d.ref == stale_ref) {
                 if anchored.insert_str_view(d.name) { work.push(d.name.clone()) }
                 break
             }
@@ -782,14 +827,15 @@ priv fn pkg_is_blood_anchored_with(
     lock: PackageLock,
     found: Vec<PkgFound>,
     target: view str,
-    want_ref: str,
+    stale_ref: str,
     mode: BloodAnchorMode,
 ) -> bool {
     let anchored = Set.new<str>()
     let work: Vec<str> = []
-    lock_seed_blood_anchors(root.deps, lock, want_ref, mut anchored, mut work)
+    let want_ref = if stale_ref == "" { "refs/tags/v${blood.BLOOD_VERSION}" } else { stale_ref.clone() }
+    lock_seed_blood_anchors(root.deps, lock, stale_ref, mut anchored, mut work)
     for f in found {
-        lock_seed_blood_anchors(f.manifest.deps, lock, want_ref, mut anchored, mut work)
+        lock_seed_blood_anchors(f.manifest.deps, lock, stale_ref, mut anchored, mut work)
     }
     if mode is BloodAnchorMode.HintPartial {
         for d in lock.deps {
@@ -808,10 +854,12 @@ priv fn pkg_is_blood_anchored_with(
         for f in found {
             if f.manifest.name != cur { continue }
             saw_manifest = true
+            let .Some(parent) = blood.drive.pkg_locked_by_name(lock, cur) else { continue }
             for e in f.manifest.deps {
                 if !(e.source is DepSource.Workspace) { continue }
                 for d in lock.deps {
-                    if d.name == e.name && lock_is_official_entry(d) && (d.ref == "" || d.ref == want_ref) {
+                    if d.name == e.name && lock_is_official_entry(d) && pkg_same_commit(parent, d)
+                        && (d.ref == "" || d.ref == parent.ref || d.ref == stale_ref) {
                         if anchored.insert_str_view(d.name) { work.push(d.name.clone()) }
                         break
                     }
@@ -837,17 +885,17 @@ priv fn pkg_is_blood_anchored_with(
 }
 
 /// Whether locked `target` is reachable from an official `DepSource.Blood` edge (on `root.deps` or
-/// a fetched manifest in `found`) at the active toolchain tag through zero or more
+/// a fetched manifest in `found`) at its selected release through zero or more
 /// `DepSource.Workspace` sibling edges whose locked entries match `GrantSource.Blood`.
 priv fn pkg_is_blood_anchored(root: PackageManifest, lock: PackageLock, found: Vec<PkgFound>, target: view str) -> bool {
-    let want_ref = "refs/tags/v${blood.BLOOD_VERSION}"
-    pkg_is_blood_anchored_with(root, lock, found, target, want_ref, BloodAnchorMode.Strict)
+    pkg_is_blood_anchored_with(root, lock, found, target, "", BloodAnchorMode.Strict)
 }
 
 /// Whether locked `d` is a stale-tag official `.Blood` entry (for example after a toolchain
 /// upgrade) rather than an explicit `.Git` pin to an older tag of the official repository.
 pub fn lock_is_stale_blood_dep(root: PackageManifest, lock: PackageLock, found: Vec<PkgFound>, d: LockedDep) -> bool {
     if !lock_is_stale_official_tag(d) { return false }
+    if pkg_is_blood_anchored(root, lock, found, d.name) { return false }
     let mode = if lock_found_complete(lock, found) { BloodAnchorMode.Strict } else { BloodAnchorMode.HintPartial }
     pkg_is_blood_anchored_with(root, lock, found, d.name, d.ref, mode)
 }
@@ -858,9 +906,8 @@ pub fn lock_is_stale_blood_dep(root: PackageManifest, lock: PackageLock, found: 
 /// explicit `.Git` pins to the official repo emit `.Git { url, path }`).
 pub fn locked_grant_source(root: PackageManifest, lock: PackageLock, found: Vec<PkgFound>, d: LockedDep) -> Option<GrantSource> {
     if d.url == "" { return Option<GrantSource>.None }
-    let want_ref = "refs/tags/v${blood.BLOOD_VERSION}"
     let mode = if lock_found_complete(lock, found) { BloodAnchorMode.Strict } else { BloodAnchorMode.HintPartial }
-    if grant_source_matches(GrantSource.Blood, d) && pkg_is_blood_anchored_with(root, lock, found, d.name, want_ref, mode) {
+    if grant_source_matches(GrantSource.Blood, d) && pkg_is_blood_anchored_with(root, lock, found, d.name, "", mode) {
         return Option<GrantSource>.Some(GrantSource.Blood)
     }
     Option<GrantSource>.Some(GrantSource.Git { url: d.url.clone(), path: d.path.clone() })
@@ -1122,7 +1169,7 @@ priv fn lock_check_edge_source(source: DepSource, d: LockedDep, toolchain_pin: s
                 LockedSource.Git { .. } => fail ManifestError.LockRefused { dep: d.name.clone(), what: "unexpected url on workspace dep" }
             }
         }
-        DepSource.Blood => {
+        DepSource.Blood { version } => {
             match d.source() {
                 LockedSource.Pinned => fail ManifestError.LockRefused { dep: d.name.clone(), what: "the url" }
                 LockedSource.Git { url: locked_url } => {
@@ -1134,10 +1181,18 @@ priv fn lock_check_edge_source(source: DepSource, d: LockedDep, toolchain_pin: s
             if d.path == "" || !pkg_git_path_confined(d.path) {
                 fail ManifestError.LockRefused { dep: d.name.clone(), what: "the path" }
             }
-            let want_ref = "refs/tags/v${blood.BLOOD_VERSION}"
-            if d.ref != want_ref {
-                let update_cmd = lock_pkg_update_cmd_for(std.os.target(), toolchain_pin)
-                fail ManifestError.LockRefused { dep: d.name.clone(), what: "the ref pin (expected ${want_ref} for toolchain ${blood.BLOOD_VERSION}; run ${update_cmd})" }
+            let update_cmd = lock_pkg_update_cmd_for(std.os.target(), toolchain_pin)
+            if version == "stable" {
+                if pkg_stable_ref(d.ref) is .None {
+                    fail ManifestError.LockRefused { dep: d.name.clone(), what: "the ref pin (expected a stable Blood release tag; run ${update_cmd})" }
+                }
+            } else {
+                let release = if version == "" { blood.BLOOD_VERSION } else { version }
+                let want_ref = "refs/tags/v$release"
+                if d.ref != want_ref || (version != "" && pkg_stable_version(version) is .None) {
+                    let context = if version == "" { " for toolchain ${blood.BLOOD_VERSION}" } else { "" }
+                    fail ManifestError.LockRefused { dep: d.name.clone(), what: "the ref pin (expected ${want_ref}${context}; run ${update_cmd})" }
+                }
             }
             if !pkg_commit_sha_ok(d.rev) {
                 fail ManifestError.LockRefused { dep: d.name.clone(), what: "the rev pin" }

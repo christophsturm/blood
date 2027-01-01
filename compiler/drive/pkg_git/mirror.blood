@@ -402,6 +402,37 @@ priv fn pkg_git_lookup_mirror_shared(
     }
 }
 
+priv fn pkg_git_remote_row(line: str) -> Option<(str, str)> {
+    let tab = std.text.find_byte_in(line, 0, line.len(), '\t')
+    if tab >= line.len() || !pkg_git_is_commit_sha(line[0..tab]) { return .None }
+    .Some((line[0..tab].clone(), line[tab + 1..line.len()].clone()))
+}
+
+/// Pick a release by SemVer precedence. The tag object itself never serves as a commit pin.
+priv fn pkg_latest_stable_ref(output: str) -> str fails { PkgFault } {
+    let best: Option<blood.drive_core.LockSemver> = .None
+    let tag = ""
+    for line in output.split("\n") {
+        let .Some((_, name)) = pkg_git_remote_row(line.trim()) else { continue }
+        let .Some(version) = blood.drive_core.pkg_stable_ref(name) else { continue }
+        if best is .Some(prev) && !blood.drive_core.lock_later(version, prev) { continue }
+        best = .Some(version)
+        tag = name
+    }
+    if tag == "" { fail PkgFault { why: "no stable Blood release tag found" } }
+    tag
+}
+
+/// Discover only the ref. Normal exact-tag resolution verifies its peeled commit and tree.
+priv fn pkg_git_stable_ref(cache: str, url: str) -> str needs { std.os.Libc } fails { PkgFault } {
+    let proto = pkg_git_url_proto(url, .Allow)?
+    let mirror = pkg_git_ensure_mirror(cache, url, false, .Allow)?
+    pkg_git_verify_origin(mirror, url)?
+    if proto is .Https { pkg_git_check_no_redirect_override(mirror, url)? }
+    let tags = pkg_cache_git(["--git-dir", mirror, "ls-remote", "--refs", "--tags", "--", url.clone(), "refs/tags/v*"], proto)?
+    pkg_latest_stable_ref(tags)?
+}
+
 /// Parse `git ls-remote` output (`<sha>\t<refname>`) and pick the best match for `want_ref`,
 /// preferring peeled annotated tags (`^{}`) over tag objects and tags over branches.
 /// Returns `(fetch_ref, commit_sha)`.
@@ -416,13 +447,7 @@ priv fn pkg_git_parse_ls_remote(output: str, want_ref: str) -> Option<(str, str)
     let tag_peeled = "refs/tags/${want_ref}^{}"
     let head_ref = "refs/heads/$want_ref"
     for raw_line in output.split("\n") {
-        let line = raw_line.trim()
-        if line == "" { continue }
-        let tab = std.text.find_byte_in(line, 0, line.len(), '\t')
-        if tab >= line.len() { continue }
-        let sha = line[0..tab]
-        let name = line[tab + 1..line.len()]
-        if !pkg_git_is_commit_sha(sha) { continue }
+        let .Some((sha, name)) = pkg_git_remote_row(raw_line.trim()) else { continue }
         let (rank, kind): (u64, LsRemoteRefKind) = if is_head {
             if name == "HEAD" { (1, .Head) } else { (99, .Empty) }
         } else if is_full {
@@ -440,7 +465,7 @@ priv fn pkg_git_parse_ls_remote(output: str, want_ref: str) -> Option<(str, str)
         if rank < best_rank {
             best_rank = rank
             best_kind = kind
-            best_sha = sha.clone()
+            best_sha = sha
         }
     }
     match best_kind {

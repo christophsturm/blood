@@ -1021,15 +1021,13 @@ pub fn qv2_b2b_prepare_lint(
     let Option.Some(observed) = sealed else { return Result<Option<Qv2Read>, blood.diag.Rendered>.Ok(Option<Qv2Read>.None) }
     let entries = try { qv2_entries(mut owner)? } catch { fault => return Result<Option<Qv2Read>, blood.diag.Rendered>.Err(qv2_b2b_qfault(fault, fmt)) }
     let triple = match qv2_b2b_close_target(mut owner, sites, decls.view_of(), mut request, fmt) { .Ok(v) => v, .Err(e) => return .Err(e) }
-    // Reuse a matching verified `BranchGreen` workspace seal directly so `inspect` opens the
-    // cache without replaying every `.Check` and `.Access` memo into `wave.computed`. Otherwise
-    // only this checkout's members are roots: a mounted library member is proven by its pack (when
-    // `std/` is a local member, `!mounted_std`, keep `LIBRARY_WRITER` `.Std` defs), and both
-    // `.Check` and `.Access` replay so `is_clean()` requires the full member proof.
+    // Replay the same roots as the bare check. A release dependency has ordinary member
+    // IDs, so filtering only the mounted std writer would promote it to a lint root.
     let mounted_std = lib.paths.len() != 0
+    request.scope = qv2_scope(check.cmd, program, lib.packages, request.upstream)
     let exact_seal = lint_exact_seal(matched_seal, request, edits_len, sites, owner)
     let sealed_scope: Option<blood.query.QueryScope> = if exact_seal {
-        lint_sealed_scope_at_head(matched_seal, owner, request, mounted_std)
+        lint_sealed_scope_at_head(matched_seal, owner, request)
     } else { .None }
     request.scope = match sealed_scope {
         .Some(ws) => ws
@@ -1037,6 +1035,7 @@ pub fn qv2_b2b_prepare_lint(
             let products: Vec<blood_core.Product> = []
             for e in entries {
                 if mounted_std && e.id.hi == blood.query.LIBRARY_WRITER { continue }
+                if request.scope is .Default(skip) && skip.contains(e.name.pkg) { continue }
                 products.push(blood.query.member_product(e.id, .Check))
                 products.push(blood.query.member_product(e.id, .Access))
             }
@@ -1223,12 +1222,11 @@ priv fn lint_sealed_scope_at_head(
     matched_seal: Option<blood.query.QueryIndex>,
     owner: blood.store_v2.Session,
     request: blood.query.QueryRequest,
-    mounted_std: bool,
 ) -> Option<blood.query.QueryScope> {
     if owner.current().id() != owner.owner().head { return .None }
     match matched_seal {
         .Some(seal) => qv2_b2b_reusable_lint_scope(
-            seal, blood.query.CacheStamp.of(owner), request, mounted_std,
+            seal, blood.query.CacheStamp.of(owner), request,
         )
         .None => .None
     }
@@ -1240,18 +1238,14 @@ priv fn qv2_b2b_reusable_lint_scope(
     seal: blood.query.QueryIndex,
     pin: blood.query.CacheStamp,
     request: blood.query.QueryRequest,
-    mounted_std: bool,
 ) -> Option<blood.query.QueryScope> {
     if seal.unverified_roots { return Option<blood.query.QueryScope>.None }
     let ws = blood.query.QueryScope.Workspace([])
     if blood.query.reusable(seal, pin, blood.query.QueryRequest { scope: ws.clone(), ..request.clone() }) {
         return Option.Some(ws)
     }
-    if mounted_std {
-        let def = blood.query.QueryScope.Default(request.durable.clone())
-        if blood.query.reusable(seal, pin, blood.query.QueryRequest { scope: def.clone(), ..request.clone() }) {
-            return Option.Some(def)
-        }
+    if request.scope is .Default && blood.query.reusable(seal, pin, request) {
+        return Option.Some(request.scope.clone())
     }
     Option<blood.query.QueryScope>.None
 }
@@ -1324,6 +1318,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         _ => ?
     }
     let K2PreparedCheckout { program, decls: raw_decls, sites, edits_len, matched_seal, checkout_policy, checkout_digests, changed_paths, .. } = prepared
+    request.scope = qv2_scope(check.cmd, program, lib.packages, request.upstream)
     let exact_seal = lint_exact_seal(matched_seal, request, edits_len, sites, owner)
     let is_bare = targets.len() == 0
     if is_bare {
@@ -1388,7 +1383,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
     let mounted_std = lib.paths.len() != 0
     let bare_sealed: Option<(str, blood.query.QueryScope)> = if is_bare {
         let bt = match qv2_b2b_close_target(mut owner, sites, decls.view_of(), mut request, fmt) { .Ok(v) => v, .Err(e) => return .Err(e) }
-        let bs = lint_sealed_scope_at_head(matched_seal, owner, request, mounted_std)
+        let bs = lint_sealed_scope_at_head(matched_seal, owner, request)
         match bs {
             Option.Some(ws) => Option.Some((bt, ws))
             Option.None => return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Ok((Qv2LintPrep.Fallback, cfg_out))
@@ -1424,7 +1419,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         LintScope.Missing(err) => return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Ok((Qv2LintPrep.Done(err), cfg_out))
         LintScope.Paths(wanted) => (Option<Set<str>>.Some(wanted.clone()), Option<Set<str>>.Some(wanted), true, false)
         LintScope.PathsWired(wanted) => (Option<Set<str>>.None, Option<Set<str>>.Some(wanted), true, true)
-        LintScope.Full => (Option<Set<str>>.None, Option<Set<str>>.None, false, true)
+        LintScope.Full => (Option<Set<str>>.None, Option<Set<str>>.None, false, false)
     }
     if reused_catalog is Option.Some((pol, cat_key)) {
         if !qv2_b2b_load_lint_sites(request.cache_dir, pol, cat_key, program, checkout_digests.view_of(), changed_paths, site_paths, mut sites) {
@@ -1433,8 +1428,30 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
             return qv2_b2b_retry_lint_source(inv, root, mut lib, identity, move keep, targets, cfg, mut prof, mut phase)?
         }
     }
+    // A symbol needs the complete catalog for disambiguation, but only its possible
+    // matches in the released compiler should become extra check roots.
+    let check_paths = move site_paths
+    let external_target = false
+    if !is_bare {
+        for pkg in program.pkgs {
+            if !pkg.is_external || !pkg.is_vouched_compiler() { continue }
+            if !is_scoped && lint_k2_target_paths(targets, root, observed, decls.view_of(), program, fmt, .Some(pkg.name.clone())) is .Paths(selected) {
+                let wanted = move selected.paths
+                for f in program.files {
+                    if !lint_in_dir(f.path, pkg.root) { let _ = wanted.insert_str_view(f.path) }
+                }
+                check_paths = .Some(move wanted)
+            }
+            // A bare seal does not prove explicitly selected release files.
+            if exact_seal && check_paths is .Some(paths) {
+                external_target = for path in paths.items_view() {
+                    if lint_in_dir(path, pkg.root) { break true }
+                } else { false }
+            }
+        }
+    }
     let entries = try { qv2_entries(mut owner)? } catch { fault => return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Err(qv2_b2b_qfault(fault, fmt)) }
-    let wanted_decl_at: Map<blood_core.DefName, u64> = if bare_sealed is Option.None && site_paths is Option.Some(wanted) {
+    let wanted_decl_at: Map<blood_core.DefName, u64> = if bare_sealed is Option.None && check_paths is Option.Some(wanted) {
         lint_wanted_decl_at(decls.view_of(), wanted)
     } else { Map.new() }
     let products: Vec<blood_core.Product> = if bare_sealed is Option.Some {
@@ -1444,7 +1461,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         if !has_entry { return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Ok((Qv2LintPrep.Fallback, cfg_out)) }
         []
     } else {
-        let p = lint_k2_products(entries.view_of(), sites, decls.view_of(), wanted_decl_at, mounted_std, site_paths)
+        let p = lint_k2_products(entries.view_of(), sites, decls.view_of(), wanted_decl_at, mounted_std, check_paths)
         if p.len() == 0 {
             if !is_scoped { return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Ok((Qv2LintPrep.Fallback, cfg_out)) }
             let answer = blood.diag.render_lint_with_contexts(blood.lint.LintReport.empty(), Map.new(), fmt)
@@ -1457,22 +1474,23 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         Option.Some((bt, ws)) => (bt, Option.Some(ws))
         Option.None => {
             let t = match qv2_b2b_close_target(mut owner, sites, decls.view_of(), mut request, fmt) { .Ok(v) => v, .Err(e) => return .Err(e) }
-            let s: Option<blood.query.QueryScope> = if exact_seal {
-                lint_sealed_scope_at_head(matched_seal, owner, request, mounted_std)
+            let s: Option<blood.query.QueryScope> = if exact_seal && !external_target {
+                lint_sealed_scope_at_head(matched_seal, owner, request)
             } else { .None }
             (t, s)
         }
     }
-    let local_probe: Option<LintLocalScope> = if allow_local_wiring && sealed_scope is Option.None && needs_wiring && site_paths is Option.Some(wanted) {
+    let local_probe: Option<LintLocalScope> = if allow_local_wiring && sealed_scope is Option.None && needs_wiring && check_paths is Option.Some(wanted) {
         let probe = lint_k2_local_scope(entries.view_of(), sites, decls.view_of(), program, wanted_decl_at.clone(), mounted_std, wanted, cfg.library_skip())
         if probe.eligible { Option.Some(move probe) } else { Option.None }
     } else { Option.None }
+    let on_demand = match request.scope { .Default(skip) => skip.clone(), _ => [] }
     request.scope = match sealed_scope {
         Option.Some(ws) => ws
-        Option.None => if local_probe is Option.Some(local) && site_paths is Option.Some(wanted) {
+        Option.None => if local_probe is Option.Some(local) && check_paths is Option.Some(wanted) {
             blood.query.QueryScope.Roots(lint_k2_local_wiring_products(entries.view_of(), sites, decls.view_of(), local, mounted_std, wanted))
-        } else if needs_wiring && site_paths is Option.Some(wanted) {
-            blood.query.QueryScope.Roots(lint_k2_wired_products(entries.view_of(), sites, decls.view_of(), wanted_decl_at, mounted_std, wanted))
+        } else if needs_wiring && check_paths is Option.Some(wanted) {
+            blood.query.QueryScope.Roots(lint_k2_wired_products(entries.view_of(), sites, decls.view_of(), wanted_decl_at, mounted_std, wanted, on_demand))
         } else {
             blood.query.QueryScope.Roots(std.mem.take(mut products))
         }
@@ -1502,7 +1520,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         Result.Ok(value) => value
         Result.Err(error) => return Result<(Qv2LintPrep, Option<blood.lint.LintConfig>), blood.diag.Rendered>.Err(qv2_b2b_qfault(error, fmt))
     }
-    if !cs.is_clean() && site_paths is Option.Some {
+    if !cs.is_clean() && is_scoped {
         if reused_catalog is Option.Some { value: (pol, cat_key) } {
             if !qv2_b2b_load_issue_sites(request.cache_dir, pol, cat_key, program, checkout_digests.view_of(), changed_paths, observed, decls.view_of(), mut cs, mut sites) {
                 cs.close()
@@ -1511,7 +1529,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
         }
     }
     let final_scope_paths = scope_paths
-    if cs.is_clean() && local_probe is Option.Some(local) && site_paths is Option.Some(wanted) {
+    if cs.is_clean() && local_probe is Option.Some(local) && check_paths is Option.Some(wanted) {
         let settled = try {
             lint_k2_local_wiring_settled(mut cs, sites, entries.view_of(), decls.view_of(), program, local, mounted_std, request.durable.view_of(), wanted, cfg.library_skip())?
         } catch {
@@ -1537,7 +1555,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
                 request.scope = blood.query.QueryScope.Roots([])
                 let scoped_wired = lint_k2_wired_products_in(
                     entries.view_of(), sites, decls.view_of(), wired_decl_at,
-                    mounted_std, wanted, Option.Some(rp.clone()),
+                    mounted_std, wanted, Option.Some(rp.clone()), on_demand,
                 )
                 let extended = try {
                     cs.inspect_more(scoped_wired, request)?
@@ -1580,7 +1598,7 @@ priv fn qv2_b2b_prepare_lint_scoped_with(
             if !resolved {
                 request.scope = blood.query.QueryScope.Roots([])
                 let all_wired = lint_k2_wired_products(
-                    entries.view_of(), sites, decls.view_of(), wired_decl_at, mounted_std, wanted,
+                    entries.view_of(), sites, decls.view_of(), wired_decl_at, mounted_std, wanted, on_demand,
                 )
                 let extended = try {
                     cs.inspect_more(all_wired, request)?

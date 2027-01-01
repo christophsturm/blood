@@ -7,6 +7,9 @@
 // - A direct .Blood dependency named blood can load the verified compiler release.
 //   Reserve the blood, compiler and syntax namespaces for it and approve the compiler
 //   and diff callbacks on separate direct .Blood dependencies (docs/compiler-package.md).
+//   Plain .Blood tracks the build toolchain. Use .Blood { version: "stable" } or
+//   an exact X.Y.Z release to choose independently. Bare check and lint check
+//   released compiler bodies on demand. Use blood check blood for the entire package.
 // - `f(cb) ?? d` and `try f(cb)` now catch failures raised by a direct closure
 //   argument when `f` is `@inline`, matching non-`@inline` calls (eager
 //   arguments and receivers still propagate outward; bare `f(cb)` and `f(cb)?`

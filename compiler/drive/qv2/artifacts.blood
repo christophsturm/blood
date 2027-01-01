@@ -297,17 +297,19 @@ fn qv2_source_request(cmd: Command, root: str) -> blood.emit.SourceRequest needs
     } else { blood.emit.SourceRequest.Traps }
 }
 
-/// A bare check, full load, or `bench` skips `.Std` packages only when they are mounted from an
-/// upstream standard-library store; a local workspace `std/` stays in the proof. Explicit paths
-/// can still select library declarations, and any root may depend on them.
+/// A bare check treats installed platform libraries as dependencies. Check their definitions
+/// on demand, including the released compiler's parser, without making every unrelated tool
+/// a root. Local compiler and std sources and explicitly selected definitions remain roots.
 fn qv2_scope(cmd: Command, program: blood.drive_core.PkgProgram, mounted: Vec<blood.PkgMeta>, upstream: Option<blood_core.ContentDigest>) -> blood.query.QueryScope {
-    if !qv2_skips_mounted_std(cmd) || upstream is .None || mounted.len() == 0 {
-        return .Workspace([])
-    }
+    if !qv2_skips_mounted_std(cmd) && !(cmd is .Lint) { return .Workspace([]) }
+    let has_std = upstream is .Some && mounted.len() != 0 && qv2_skips_mounted_std(cmd)
     let skipped: Vec<str> = []
     for pkg in program.pkgs {
-        if pkg.trust is .Std && mounted.contains(pkg) && program.names.get_cloned(pkg.id) is .Some(name) { skipped.push(name) }
+        let platform = (has_std && pkg.trust is .Std && mounted.contains(pkg))
+            || (pkg.is_external && pkg.is_vouched_compiler())
+        if platform && program.names.get_cloned(pkg.id) is .Some(name) { skipped.push(name) }
     }
+    if !has_std && skipped.is_empty() { return .Workspace([]) }
     .Default(skipped)
 }
 

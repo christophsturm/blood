@@ -60,11 +60,11 @@ blood pkg info NAME # locked, workspace, or 1P catalog + sigs
 
 `add` also takes `--name`, `--test`, `--path`, `--hash`, `--caps`, `--allow-ffi`, `--allow-callback IDENT`, `--dry-run` and `--offline`; a Git URL takes one of `--tag`, `--branch` or `--rev`.
 
-`.Blood` pins the release tag (`csv@ref`, `--tag`/`--branch`/`--rev` refused). Between releases, pin direct deps to a full lowercase SHA via `.Git { url: "https://github.com/anomalyco/blood.git", rev: "SHA", path: "pkg/http" }` (keeping `caps`/`grants`), then `blood pkg lock`; siblings follow.
+Short names reject `@ref`, `--tag`, `--branch` and `--rev`. Select a release in the manifest with `.Blood { version: "stable" }` or `.Blood { version: "0.0.29" }`. For a Git pin use `.Git { url: "https://github.com/anomalyco/blood.git", rev: "SHA", path: "pkg/http" }` with a full lowercase SHA.
 
 **Publishing:** no central registry. Run `blood new mylib --lib`, push to Git and tag (`git tag v0.1.0 && git push --tags`). Others add `github:owner/mylib@v0.1.0` (`--path` for a subfolder). Put programs like examples in their own workspace member. A `main` in the library package needs its access granted wherever fetched, and one providing a host layer like `std.tasks.Tasks.Live` is refused there.
 
-[Use the compiler from a tool](../compiler-package.md) via `.Blood`.
+[Use the compiler from a tool](../compiler-package.md).
 
 ## Compiler version
 
