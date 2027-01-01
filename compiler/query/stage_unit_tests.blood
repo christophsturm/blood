@@ -1278,8 +1278,8 @@ test "unit_refs maps QuoteDef to DefRef.Quote or None without mutating constants
     assert code_none.len() == 1u64 && code_none.contains(here)
 }
 
-test "prepare_unit exempts PerfCounter.Steps only when UNIT_FLAG_RUN_DEPENDENT is set" {
-    let counters: Vec<compiler.PerfCounter> = [.HeapAllocs, .NowNs, .HeapBytes, .BufferCopies, .Steps]
+test "prepare_unit exempts PerfCounter.Steps and StepsSpent only when UNIT_FLAG_RUN_DEPENDENT is set" {
+    let counters: Vec<compiler.PerfCounter> = [.HeapAllocs, .NowNs, .HeapBytes, .BufferCopies, .Steps, .StepsSpent]
     let types: Vec<compiler.BirTypeNode> = [.Unit, .Scalar { scalar: .U64 }]
     let ret = compiler.BirTerminator.Return { value: 0, origin: Option.None }
     for planned in [false, true] {
@@ -1291,7 +1291,7 @@ test "prepare_unit exempts PerfCounter.Steps only when UNIT_FLAG_RUN_DEPENDENT i
                 ]
                 let f = su_probe_fn([0u32, 1u32], move ops, ret, 0u32)
                 let body = su_probe_unit_bits(types.clone(), move f, bits, planned)?
-                let exempt = bits == UNIT_FLAG_RUN_DEPENDENT && counter is .Steps
+                let exempt = bits == UNIT_FLAG_RUN_DEPENDENT && counter is .Steps | .StepsSpent
                 if exempt {
                     assert (body.flags.bits & UNIT_FLAG_PROCESS) == 0u8
                     assert (body.flags.bits & UNIT_FLAG_RUN_DEPENDENT) != 0u8
@@ -1450,7 +1450,7 @@ test "prepare_unit keeps dotted local std.rt/sync/tasks package names step-count
 }
 
 test "prepare_unit exempts PerfCounter.Steps for UNIT_FLAG_ENGINE_BOUND and preserves the bit" {
-    let counters: Vec<compiler.PerfCounter> = [.HeapAllocs, .NowNs, .HeapBytes, .BufferCopies, .Steps]
+    let counters: Vec<compiler.PerfCounter> = [.HeapAllocs, .NowNs, .HeapBytes, .BufferCopies, .Steps, .StepsSpent]
     let types: Vec<compiler.BirTypeNode> = [.Unit, .Scalar { scalar: .U64 }]
     let ret = compiler.BirTerminator.Return { value: 0, origin: Option.None }
     let eb_bits = UNIT_FLAG_TARGET_ABI | UNIT_FLAG_ENGINE_BOUND

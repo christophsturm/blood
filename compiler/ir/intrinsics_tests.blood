@@ -247,11 +247,11 @@ priv fn row_eq(a: Row, b: Row) -> bool {
     true
 }
 
-/// Exhaustive 193-row parity check pinning every field of `row_at`, `row_of`, `shape_of`,
+/// Exhaustive 195-row parity check pinning every field of `row_at`, `row_of`, `shape_of`,
 /// `accepts`, `binder_at`, `binder_of`, `caps_of`, `host_caps_of`, `index_of` and `id_of` against `ROWS`.
-test "exhaustive 193-row parity between ROWS and fast metadata / row_at lookups" {
+test "exhaustive 195-row parity between ROWS and fast metadata / row_at lookups" {
     let all: Vec<IntrinsicId> = std.Variants.values()
-    assert ROWS.len() == 193 && all.len() == ROWS.len()
+    assert ROWS.len() == 195 && all.len() == ROWS.len()
     for (name, id, bits) in [("f32_round_ties_even", IntrinsicId.F32RoundTiesEven, 32u8), ("f64_round_ties_even", IntrinsicId.F64RoundTiesEven, 64u8)] {
         assert id_of(name) == .Some(id)
         let r = row_at(id)
@@ -372,6 +372,13 @@ test "exhaustive 193-row parity between ROWS and fast metadata / row_at lookups"
     for (sb, sw, db, dw) in [(8u64, 0u64, 8u64, 0u64), (8, 128, 16, 64), (8, 6, 16, 3), (8, 16, 32, 8), (4, 8, 8, 4), (128, 1, 64, 2), (std.u64.MAX, 2, std.u64.MAX, 2)] {
         assert !simd_bitcast_shape_ok(sb, sw, db, dw)
     }
+    let ss = row_at(.StepsSpent)
+    assert ss.id == .StepsSpent && ss.id.index() == 193 && ss.total && !ss.deterministic && !ss.worker_sync && !ss.target_abi && ss.caps == 0 && host_caps_of_id(.StepsSpent) == 0 && ss.args.len() == 0 && ss.types.len() == 0 && ss.ret is .Index
+    assert id_of("steps_spent") is .Some(.StepsSpent)
+    let budget = row_at(.BudgetSteps)
+    assert budget.id.index() == 194 && budget.total && budget.deterministic && budget.target_abi
+    assert budget.caps == 0 && budget.args.is_empty() && budget.types.is_empty() && budget.ret is .Index
+    assert id_of("budget_steps") is .Some(.BudgetSteps)
     let rows = ROWS
     let unsafe_bit = blood.Cap.Unsafe.bit()
     for i in 0..rows.len {

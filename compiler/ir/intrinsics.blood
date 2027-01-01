@@ -326,6 +326,11 @@ pub enum IntrinsicId {
     /// SSSE3+/NEON/Wasm SIMD128, `cttz` loop elsewhere). Not constant-time in `mask`.
     /// Appended after `SimdPermute2`.
     SimdExpand,
+    /// The VM clock or the complement of the native thread's current step allowance.
+    StepsSpent,
+    /// Steps charged to this function's own budget since entry. Stable within one engine
+    /// for a deterministic body, even when a tighter outer budget limits the call.
+    BudgetSteps,
 }
 
 pub struct Row {
@@ -627,8 +632,10 @@ priv const ROW_SIMD_PERMUTE: Row = Row { id: .SimdPermute, ..ROW_SIMD_SWIZZLE }
 priv const ROW_SIMD_AES_ROUND: Row = Row { id: .SimdAesRound, ..ROW_SIMD_SWIZZLE }
 priv const ROW_SIMD_PERMUTE2: Row = Row { id: .SimdPermute2, ..ROW_SIMD_FMA }
 priv const ROW_SIMD_EXPAND: Row = Row { id: .SimdExpand, ..ROW_SIMD_COMPRESS }
+priv const ROW_STEPS_SPENT: Row = Row { id: .StepsSpent, total: true, deterministic: false, result: .Absent, args: [], types: [], ret: .Index }
+priv const ROW_BUDGET_STEPS: Row = Row { id: .BudgetSteps, deterministic: true, target_abi: true, ..ROW_STEPS_SPENT }
 
-pub const ROWS: [Row; 193] = [
+pub const ROWS: [Row; 195] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -673,6 +680,8 @@ pub const ROWS: [Row; 193] = [
     ROW_SIMD_SAT_USMADD,
     ROW_F32_ROUND_TIES_EVEN, ROW_F64_ROUND_TIES_EVEN,
     ROW_SIMD_PERMUTE, ROW_SIMD_AES_ROUND, ROW_SIMD_PERMUTE2, ROW_SIMD_EXPAND,
+    ROW_STEPS_SPENT,
+    ROW_BUDGET_STEPS,
 ]
 
 /// Packed copy metadata word per intrinsic row, derived at compile time from `ROWS` so
@@ -690,11 +699,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 193] = {
-    let out: [u64; 193] = [0; 193]
+priv const ROW_META: [u64; 195] = {
+    let out: [u64; 195] = [0; 195]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..193 {
+    for k in 0..195 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -724,8 +733,8 @@ priv const ROW_META: [u64; 193] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 193] = {
-    let out: [IntrinsicId; 193] = [.SizeOf; 193]
+priv const ROW_IDS: [IntrinsicId; 195] = {
+    let out: [IntrinsicId; 195] = [.SizeOf; 195]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -827,6 +836,8 @@ pub fn row_at(id: IntrinsicId) -> Row {
         .SimdSatUsmadd => ROW_SIMD_SAT_USMADD,
         .F32RoundTiesEven => ROW_F32_ROUND_TIES_EVEN, .F64RoundTiesEven => ROW_F64_ROUND_TIES_EVEN,
         .SimdPermute => ROW_SIMD_PERMUTE, .SimdAesRound => ROW_SIMD_AES_ROUND, .SimdPermute2 => ROW_SIMD_PERMUTE2, .SimdExpand => ROW_SIMD_EXPAND,
+        .StepsSpent => ROW_STEPS_SPENT,
+        .BudgetSteps => ROW_BUDGET_STEPS,
     }
 }
 
@@ -920,6 +931,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             _ => Option.None
         },
         11 => match text {
+            "steps_spent" => .Some(.StepsSpent),
             "atomic_addr" => Option.Some(IntrinsicId.AtomicAddr), "atomic_load" => Option.Some(IntrinsicId.AtomicLoad),
             "atomic_swap" => Option.Some(IntrinsicId.AtomicSwap), "buf_grow_u8" => Option.Some(IntrinsicId.BufGrowU8),
             "heap_allocs" => Option.Some(IntrinsicId.HeapAllocs), "load_u32_le" => Option.Some(IntrinsicId.LoadU32Le),
@@ -929,6 +941,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             _ => Option.None
         },
         12 => match text {
+            "budget_steps" => .Some(.BudgetSteps),
             "atomic_fence" => Option.Some(IntrinsicId.AtomicFence), "atomic_store" => Option.Some(IntrinsicId.AtomicStore),
             "buf_str_view" => Option.Some(IntrinsicId.BufStrView), "buf_truncate" => Option.Some(IntrinsicId.BufTruncate),
             "carrying_add" => Option.Some(IntrinsicId.CarryingAdd),

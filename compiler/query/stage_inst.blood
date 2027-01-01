@@ -1531,7 +1531,8 @@ priv fn inst_access<R: blood_core.Reads + FrontReads>(
 /// Exhaustive without a wildcard so any new `BirOp` forces an explicit determinism choice.
 priv fn inst_bir_op_nondet(op: compiler.BirOp) -> bool {
     match op {
-        compiler.BirOp.MonotonicNs | compiler.BirOp.WallNs | compiler.BirOp.PerfCounter
+        .PerfCounter => blood.link.rt_op_reads_host(op)
+        compiler.BirOp.MonotonicNs | compiler.BirOp.WallNs
         | compiler.BirOp.HostIo | compiler.BirOp.CCall
         | compiler.BirOp.RtAlloc | compiler.BirOp.RtFree | compiler.BirOp.RtFreeGuarded
         | compiler.BirOp.RtLoadU8 | compiler.BirOp.RtLoadU64 | compiler.BirOp.RtStoreU8
@@ -1604,7 +1605,7 @@ priv fn inst_fn_tier(f: compiler.BirFunction) -> TestTier {
         for inst in block.insts {
             if !inst_bir_op_nondet(inst.op) { continue }
             match inst.op {
-                .PerfCounter { counter: .Steps, .. }
+                .PerfCounter { counter: .Steps | .StepsSpent, .. }
                 | .RtSlicePtr | .RtSliceFromParts | .RtBufFromParts | .RtLoadU8 | .RtLoadU64
                 | .RtStoreU8 | .RtStoreU64 | .RtMemcpy | .RtMemcmp | .AtomicAddr | .CellLoad => {
                     tier = .RunDependent

@@ -39,7 +39,7 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
         | blood.intrinsics.IntrinsicId.WrappingAdd | blood.intrinsics.IntrinsicId.WrappingMul
         | blood.intrinsics.IntrinsicId.WrappingSub
         | blood.intrinsics.IntrinsicId.CarryingAdd | blood.intrinsics.IntrinsicId.BorrowingSub | blood.intrinsics.IntrinsicId.HeapBytes
-        | blood.intrinsics.IntrinsicId.BufferCopies | blood.intrinsics.IntrinsicId.Steps
+        | blood.intrinsics.IntrinsicId.BufferCopies | blood.intrinsics.IntrinsicId.Steps | .StepsSpent | .BudgetSteps
         | blood.intrinsics.IntrinsicId.VolatileZeroBytes | blood.intrinsics.IntrinsicId.VolatileZeroSlice | blood.intrinsics.IntrinsicId.CurrentTid
         | blood.intrinsics.IntrinsicId.TargetOs | blood.intrinsics.IntrinsicId.TargetOsEnum
         | blood.intrinsics.IntrinsicId.CpuHas => IntrFamily.Scalar
@@ -218,6 +218,8 @@ priv fn write_scalar_intrinsic(env: WriteEnv, g: Cfg, dst: u32, row: blood.intri
         blood.intrinsics.IntrinsicId.HeapBytes => { compiler.BirOp.PerfCounter { dst, counter: compiler.PerfCounter.HeapBytes } }
         blood.intrinsics.IntrinsicId.BufferCopies => { compiler.BirOp.PerfCounter { dst, counter: compiler.PerfCounter.BufferCopies } }
         blood.intrinsics.IntrinsicId.Steps => { compiler.BirOp.PerfCounter { dst, counter: compiler.PerfCounter.Steps } }
+        .StepsSpent => { compiler.BirOp.PerfCounter { dst, counter: .StepsSpent } }
+        .BudgetSteps => { compiler.BirOp.PerfCounter { dst, counter: .BudgetSteps } }
         blood.intrinsics.IntrinsicId.NowNs => { compiler.BirOp.PerfCounter { dst, counter: compiler.PerfCounter.NowNs } }
         blood.intrinsics.IntrinsicId.MonotonicNs => { compiler.BirOp.MonotonicNs { dst } }
         blood.intrinsics.IntrinsicId.WallNs => { compiler.BirOp.WallNs { dst } }

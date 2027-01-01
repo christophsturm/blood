@@ -865,6 +865,16 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 // Native builds have no monotonic step counter (`@__blood_steps_left` only counts down under `@budget(max_steps)`).
                 emit_ir1(mut out, fe, "  ~0 = add i64 0, 0\n", 0, reg_ssa(fe, dst))
             }
+            PerfCounter.StepsSpent | .BudgetSteps => {
+                let n = fresh_tmp(mut fe)
+                let sl = tls_local(mut out, mut fe, STEPS_LEFT_GLOBAL)
+                // step_entry clamps the allowance to the caller's remaining budget.
+                let base = if counter is .BudgetSteps {
+                    if !(fe.steps is .Own) { fail BodyGap { reason: "missing step budget" } }
+                    "%__entry_sl"
+                } else { "-1" }
+                emit_ir3(mut out, fe, "  %ss_~n = load i64, ptr ~1, align 8\n  ~0 = sub i64 ~2, %ss_~n\n", n, reg_ssa(fe, dst), sl, base)
+            }
             PerfCounter.NowNs => fail BodyGap { reason: "unlowered clock" }
         }
         BirOp.ArenaSave { dst } => {
