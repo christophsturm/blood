@@ -2500,7 +2500,7 @@ priv fn callee_close_node(e: CalleeEdge) -> Option<CloseNode> {
 /// Per-test `engine_bound` bit over `graph`: true when a test reaches any
 /// `UNIT_FLAG_ENGINE_BOUND` unit (such as `std.Vec.cap` or an `AUDITED_ENGINE_BOUND_STD` unit,
 /// including every parent of a masked `is_engine_bound_rd_edge`) or `UNIT_FLAG_VM_STRING_ALLOC`
-/// unit (`std.rt.str_with_capacity` / `std.rt.str_reserve`), matching `close_build_test_cones`
+/// unit (`std.rt.str_with_capacity`, `str_reserve`, or `str_clear`), matching `close_build_test_cones`
 /// reachability so `Auto` picks one stable engine and never cuts over across engines.
 priv fn close_test_engine_bound(graph: Vec<ClosedNodeEntry>, lins: Vec<blood.ingest.Lineage>) -> Vec<bool> {
     if graph.len() == 0 || lins.len() == 0 { return Vec.filled(lins.len(), false) }

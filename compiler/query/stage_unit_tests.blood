@@ -272,6 +272,7 @@ test "VM string allocation requires the trusted symbol and matching signature" {
     let types: Vec<compiler.BirTypeNode> = [.Scalar { scalar: .U64 }, .Str, .Unit]
     let cap = blood.link.unit_id_name(compiler.public_symbol("std.rt.str_with_capacity"))
     let reserve = blood.link.unit_id_name(compiler.public_symbol("std.rt.str_reserve"))
+    let clear = blood.link.unit_id_name(compiler.public_symbol("std.rt.str_clear"))
     let f = si_nondet_probe_fn([1], [], .Return { value: 0, origin: .None }, 1)
     let count = compiler.BirParam { name: "n", slot: 0, ty: 0, convention: .Read }
     let site = compiler.BirParam { name: "site", slot: 1, ty: 0, convention: .Read }
@@ -283,8 +284,17 @@ test "VM string allocation requires the trusted symbol and matching signature" {
     assert !vm_string_allocator(reserve, f, types)
     f.params = [compiler.BirParam { name: "s", slot: 2, ty: 1, convention: .Inout }, count, site]
     assert vm_string_allocator(reserve, f, types)
+    assert !vm_string_allocator(clear, f, types)
     f.params[0].convention = .Read
     assert !vm_string_allocator(reserve, f, types)
+    f.params = [compiler.BirParam { name: "s", slot: 0, ty: 1, convention: .Inout }]
+    assert vm_string_allocator(clear, f, types)
+    assert !vm_string_allocator(blood.link.unit_id_name(compiler.public_symbol("user:std.rt.str_clear")), f, types)
+    f.params[0].convention = .Read
+    assert !vm_string_allocator(clear, f, types)
+    f.params[0].convention = .Inout
+    f.params[0].ty = 0
+    assert !vm_string_allocator(clear, f, types)
 }
 
 test "unit_runtime_flags matches a plain unit by id and a specialization by identity" {

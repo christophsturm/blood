@@ -591,6 +591,34 @@ test "vm: string allocation hooks refuse gapped callees" {
     assert !cstr_is_op(fib, 1) && !cstr_is_op(fib, 2)
 }
 
+test "vm: str_clear retains owned capacity and leaves earlier spans intact" {
+    let m = compiler.empty_module()
+    let clk = seq_clock(m)
+    clk.alloc_chain = [0]
+    clk.alloc_pools = [0]
+    let h = heap_new()
+    let text = "an old string with more than 23 bytes"
+    let id = heap_put_str_copy(mut h, text, 64, 64)
+    let old = Val.StrRef { id, len: text.len(), cap: 64 }
+    let tail = "a different string longer than 23 bytes"
+    let f = eval_frame_with([.Str { s: tail.clone() }], [old.clone()], 0, 0)
+    let args: Vec<compiler.BirCallArg> = [.ByPlace { place: interp_root(0), convention: .Inout }]
+    vm_str_clear(args, [old.clone()], mut f, mut h, mut clk)?
+    assert f.slots[0] is .StrRef { id: kept, len: 0, cap: 64, .. } && kept.raw == id.raw
+    assert clk.bytes == 0
+    assert eval_sequence(m, .StrPush { place: interp_root(0), src: 0 }, mut f, mut h, mut clk)?
+    assert clk.allocs == 0
+    assert heap_str_to_owned(h, f.slots[0])? == tail
+    assert heap_str_to_owned(h, old)? == text
+
+    f.slots[0] = .StrRef { id, len: text.len(), cap: std.rt.STR_CAP_BORROWED }
+    eval_slot_lent_set(mut f, 0, text.len())
+    let borrowed = f.slots[0].clone()
+    vm_str_clear(args, [borrowed], mut f, mut h, mut clk)?
+    assert f.slots[0] is .Str { s: "", cap: 0, .. }
+    assert f.lent_bytes == 0
+}
+
 test "vm: str_reserve charges growth once and carries capacity into a budgeted append" {
     let m = compiler.empty_module()
     let clk = seq_clock(m)

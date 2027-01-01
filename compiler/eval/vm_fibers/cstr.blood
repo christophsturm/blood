@@ -17,27 +17,28 @@ pub struct VmCStrOps {
 /// Cheap name pre-filter for [[vm_string_allocator]] before hashing a symbol or decoding a unit.
 @inline
 pub fn is_vm_string_allocator_name(qualified: str) -> bool {
-    qualified == STR_WITH_CAPACITY_NAME || qualified == STR_RESERVE_NAME
+    qualified == STR_WITH_CAPACITY_NAME || qualified == STR_RESERVE_NAME || qualified == STR_CLEAR_NAME
 }
 
-/// Staging can ignore native effects only for the exact allocator ABIs intercepted here.
+/// Staging can ignore native effects only for the exact string capacity ABIs intercepted here.
 pub fn vm_string_allocator(sym: compiler.SymbolHash, f: compiler.BirFunction, types: Vec<compiler.BirTypeNode>) -> bool {
-    let reserve = match vm_hook_for_sym(sym) {
-        .Some(.StrReserve) => true
-        .Some(.StrWithCapacity) => false
+    let (mutates, arity) = match vm_hook_for_sym(sym) {
+        .Some(.StrReserve) => (true, 3u64)
+        .Some(.StrClear) => (true, 1u64)
+        .Some(.StrWithCapacity) => (false, 2u64)
         _ => return false
     }
     if f.fails is .Some || f.budget is .Some || compiler.checks_requires(f) || f.wired.len() != 0 || f.needs.len() != 0 { return false }
     let ret = f.return_type.to_u64()
-    if ret >= types.len() { return false }
-    if reserve {
-        if f.params.len() != 3 || !(types[ret] is .Unit) { return false }
-    } else if f.params.len() != 2 || !(types[ret] is .Str) { return false }
+    if ret >= types.len() || f.params.len() != arity { return false }
+    if mutates {
+        if !(types[ret] is .Unit) { return false }
+    } else if !(types[ret] is .Str) { return false }
     for i in 0..f.params.len() {
         let p = f.params[i]
         let ty = p.ty.to_u64()
         if ty >= types.len() { return false }
-        if reserve && i == 0 {
+        if mutates && i == 0 {
             if !(p.convention is .Inout && types[ty] is .Str) { return false }
         } else if !(p.convention is .Read && compiler.node_has_scalar(types[ty], .U64)) {
             return false
@@ -124,8 +125,35 @@ pub fn cstr_is_op(fib: Fibers, func: u32) -> bool {
         || (fib.cstr_ops.slice_eq_u8 is .Some(e) && e == func)
         || (fib.cstr_ops.str_with_capacity is .Some(w) && w == func)
         || (fib.cstr_ops.str_reserve is .Some(r) && r == func)
+        || (fib.str_clear is .Some(c) && c == func)
         || (fib.diag_write is .Some(d) && d == func)
         || u32_sorted_contains(fib.vec_caps, func)
+}
+
+/// Both in-place string hooks replace the argument with an owned or empty value.
+/// Update observations and lent-byte accounting only after a projected store succeeds.
+priv fn vm_str_replace(
+    place: compiler.BirPlace, value: Val, meta: u32,
+    mut f: EvalFrame, mut h: Heap, mut clk: EvalClock,
+) fails { Trap, Gap } {
+    eval_store(place, value, mut f, mut h, mut clk)?
+    heap_observe_meta(mut h, meta)
+    if f.lent_bytes != 0 && eval_proj_is_deref_only(place.projections) {
+        eval_slot_lent_set(mut f, place.root.to_u64(), 0)
+    }
+}
+
+/// Clear the owner's span without shortening the append-only byte bank. Earlier views
+/// still see their bytes and a refill within capacity costs no native allocation.
+priv fn vm_str_clear(args: Vec<compiler.BirCallArg>, vals: Vec<Val>, mut f: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    if args.len() != 1 || vals.len() != 1 { fail Gap { what: "str_clear argument count" } }
+    let .ByPlace { place, convention: .Inout } = args[0] else { fail Gap { what: "str_clear requires a mutable place" } }
+    let info = heap_str_info(h, vals[0])?
+    let cap = if str_cap_is_owned(info.cap) { info.cap } else { 0 }
+    let empty: Val = if cap != 0 && vals[0] is .StrRef { id, start, .. } {
+        .StrRef { id, start, len: 0, cap }
+    } else { .Str { s: "", cap } }
+    vm_str_replace(place, empty, info.meta, mut f, mut h, mut clk)?
 }
 
 /// Charge growth to the reserve call's active budgets. Later pushes see the same
@@ -156,11 +184,7 @@ priv fn vm_str_reserve(args: Vec<compiler.BirCallArg>, vals: Vec<Val>, mut f: Ev
     heap_reserve(mut clk, f, Spend { host_bytes: usable, native_allocs: 1 })?
     let bs = heap_str_copy_range(h, vals[0], 0, info.bytes)?
     let id = heap_put_str_bank(mut h, move bs, usable, usable)
-    eval_store(place, .StrRef { id, len: info.bytes, cap: usable }, mut f, mut h, mut clk)?
-    heap_observe_meta(mut h, info.meta)
-    if f.lent_bytes != 0 && eval_proj_is_deref_only(place.projections) {
-        eval_slot_lent_set(mut f, place.root.to_u64(), 0)
-    }
+    vm_str_replace(place, .StrRef { id, len: info.bytes, cap: usable }, info.meta, mut f, mut h, mut clk)?
 }
 
 /// Answers one `std.rt` call whose body needs raw host memory: `false` leaves `func` to run as

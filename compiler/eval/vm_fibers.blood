@@ -50,6 +50,7 @@ pub struct Fibers {
     reject: Option<u32> = Option<u32>.None,
     mark: Option<u32> = Option<u32>.None,
     cstr_ops: VmCStrOps = VmCStrOps {},
+    priv str_clear: Option<u32> = .None,
     priv diag_write: Option<u32> = .None,
     priv diag_truncated: bool = false,
     priv vec_caps: Vec<u32> = [],
@@ -81,6 +82,7 @@ priv enum VmHook {
     SliceEqU8
     StrWithCapacity
     StrReserve
+    StrClear
     DiagWrite
 }
 
@@ -100,12 +102,13 @@ priv fn fiber_hook_row(op: FiberOp) -> VmHookRow {
 
 priv const STR_WITH_CAPACITY_NAME: str = "std.rt.str_with_capacity"
 priv const STR_RESERVE_NAME: str = "std.rt.str_reserve"
+priv const STR_CLEAR_NAME: str = "std.rt.str_clear"
 priv const DIAG_WRITE_NAME: str = "std.rt.diag_write"
 
 /// All VM-intercepted `std.tasks.fiber_*`, `std.Tape`/`std.tape`, and `std.rt` callee symbols
 /// paired with their hook identity in one `const` table, so const-eval walks and links
 /// `symbol_hash` once and dispatch plus `bytecode.blood`'s `BC_LEAF_BIT` check share one source.
-priv const BC_SPECIAL_SYMS: [VmHookRow; 23] = [
+priv const BC_SPECIAL_SYMS: [VmHookRow; 24] = [
     fiber_hook_row(.Spawn),
     fiber_hook_row(.Join),
     fiber_hook_row(.Yield),
@@ -128,6 +131,7 @@ priv const BC_SPECIAL_SYMS: [VmHookRow; 23] = [
     vm_hook_row(.SliceEqU8, "std.rt.slice_eq_u8"),
     vm_hook_row(.StrWithCapacity, STR_WITH_CAPACITY_NAME),
     vm_hook_row(.StrReserve, STR_RESERVE_NAME),
+    vm_hook_row(.StrClear, STR_CLEAR_NAME),
     vm_hook_row(.DiagWrite, DIAG_WRITE_NAME),
 ]
 
@@ -189,6 +193,11 @@ priv fn fibers_scan(m: compiler.BirModule, vec_cap_defs: Vec<u32>, s_dense: Vec<
                             fib.cstr_ops.str_reserve = .Some(func)
                         }
                     }
+                    .StrClear => {
+                        if vm_string_allocator(sym, m.functions[i].function, m.types) {
+                            fib.str_clear = .Some(func)
+                        }
+                    }
                     .DiagWrite => {
                         if is_vm_diag_write(sym, m.functions[i].function, m.types) {
                             fib.diag_write = .Some(func)
@@ -217,6 +226,7 @@ priv fn bc_cache_fibers(m: compiler.BirModule, mut bc: ByteCode) {
     bc.fiber_ops = scanned.ops
     bc.tape_pick = scanned.pick
     bc.cstr_ops = scanned.cstr_ops
+    bc.str_clear = scanned.str_clear
     bc.diag_write = scanned.diag_write
     bc.vec_caps = scanned.vec_caps
     bc.fibers_ready = true
@@ -231,6 +241,7 @@ pub fn fibers_for_bc_seeded(m: compiler.BirModule, mut bc: ByteCode, seed: u64) 
         rng: fiber_rng_of(seed),
         pick: bc.tape_pick,
         cstr_ops: bc.cstr_ops,
+        str_clear: bc.str_clear,
         diag_write: bc.diag_write,
         vec_caps: if bc.vec_caps.len() == 0 { [] } else { bc.vec_caps.clone() },
     }

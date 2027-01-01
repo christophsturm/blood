@@ -537,6 +537,16 @@ priv fn clear_and_refill(mut s: str) {
     }
 }
 
+test "clear and refill reuse capacity through a mutable field" {
+    let pair = (std.text.with_capacity(256), "unchanged")
+    pair.0.push("café")
+    pair.0.clear()
+    assert pair.0.is_empty()
+    clear_and_refill(mut pair.0)
+    assert pair.0 == std.text.repeat("fedcba9876543210", 8)
+    assert pair.1 == "unchanged"
+}
+
 test "clear keeps the heap block with no allocation, and the block stays ours" {
     let s: str = std.text.with_capacity(256)
     for _i in 0..8 { s.push("0123456789abcdef") }
