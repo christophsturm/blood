@@ -59,6 +59,7 @@ typedef NS_ENUM(NSInteger, UIReturnKeyType) {
 };
 typedef NS_ENUM(NSInteger, UIGestureRecognizerState) {
     UIGestureRecognizerStatePossible = 0,
+    UIGestureRecognizerStateBegan,
     UIGestureRecognizerStateChanged,
     UIGestureRecognizerStateEnded,
 };
@@ -99,7 +100,20 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (CGFloat)scaledValueForValue:(CGFloat)value
     compatibleWithTraitCollection:(UITraitCollection *)traits;
 @end
+@interface UIFont : NSObject
+@property(nonatomic) CGFloat pointSize;
++ (instancetype)systemFontOfSize:(CGFloat)pt;
+@end
+@interface UIEditMenuConfiguration : NSObject
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p;
+@end
+@interface UIEditMenuInteraction : NSObject
+- (instancetype)initWithDelegate:(id)d;
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c;
+- (void)dismissMenu;
+@end
 @interface UIColor : NSObject
++ (instancetype)clearColor;
 + (instancetype)colorWithCGColor:(CGColorRef)cg;
 @end
 @interface UIScreen : NSObject
@@ -136,6 +150,7 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 @end
 
 @interface UITouch : NSObject
+@property(nonatomic) NSUInteger tapCount;
 @property(nonatomic) CGPoint pt;
 @property(nonatomic) NSTimeInterval timestamp;
 - (CGPoint)locationInView:(id)view;
@@ -161,6 +176,10 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (CGPoint)locationInView:(id)view;
 @end
 @interface UIHoverGestureRecognizer : UIGestureRecognizer @end
+@interface UILongPressGestureRecognizer : UIGestureRecognizer
+@property(nonatomic) BOOL cancelsTouchesInView;
+@property(nonatomic) CGFloat allowableMovement;
+@end
 @interface UIView : UIResponder <UITraitEnvironment>
 + (Class)layerClass;
 @property(nonatomic) CGRect frame, bounds;
@@ -181,6 +200,8 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (instancetype)initWithFrame:(CGRect)frame;
 - (void)addSubview:(UIView *)view;
 - (void)addGestureRecognizer:(UIGestureRecognizer *)g;
+- (void)addInteraction:(id)interaction;
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v;
 - (void)didMoveToWindow;
 - (void)safeAreaInsetsDidChange;
 - (id<UITraitChangeRegistration>)registerForTraitChanges:(NSArray *)traits
@@ -202,6 +223,7 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 @property(nonatomic) NSInteger offset;
 @end
 @interface UITextRange : NSObject
+@property(nonatomic, readonly) BOOL isEmpty;
 @property(nonatomic, strong) UITextPosition *start, *end;
 @end
 @class UITextField;
@@ -216,6 +238,10 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (void)textFieldDidEndEditing:(UITextField *)field;
 @end
 @interface UITextField : UIView
+@property(nonatomic) UIColor *textColor;
+@property(nonatomic) UIFont *font;
+- (CGRect)caretRectForPosition:(UITextPosition *)pos;
+- (void)select:(id)sender;
 @property(nonatomic, copy) NSString *text;
 @property(nonatomic, readonly) BOOL hasText;
 @property(nonatomic) UITextAutocorrectionType autocorrectionType;
@@ -304,7 +330,20 @@ static bool has_active_constraint(StubLayoutAnchor *first, StubLayoutAnchor *sec
     return traits ? value * (traits.stubBodyPt / 17.0) : value;
 }
 @end
+static unsigned g_menus;
+@implementation UIFont
++ (instancetype)systemFontOfSize:(CGFloat)pt { UIFont *font = [self new]; font.pointSize = pt; return font; }
+@end
+@implementation UIEditMenuConfiguration
++ (instancetype)configurationWithIdentifier:(id)i sourcePoint:(CGPoint)p { (void)i; (void)p; return [self new]; }
+@end
+@implementation UIEditMenuInteraction
+- (instancetype)initWithDelegate:(id)d { (void)d; return [super init]; }
+- (void)presentEditMenuWithConfiguration:(UIEditMenuConfiguration *)c { assert(c); g_menus++; }
+- (void)dismissMenu {}
+@end
 @implementation UIColor
++ (instancetype)clearColor { return [self new]; }
 + (instancetype)colorWithCGColor:(CGColorRef)cg {
     return [self new];
 }
@@ -383,6 +422,7 @@ static bool has_active_constraint(StubLayoutAnchor *first, StubLayoutAnchor *sec
 }
 @end
 @implementation UIHoverGestureRecognizer @end
+@implementation UILongPressGestureRecognizer @end
 @implementation UIView {
     CALayer *_layer;
     NSMutableArray *_subs;
@@ -420,6 +460,8 @@ static bool has_active_constraint(StubLayoutAnchor *first, StubLayoutAnchor *sec
     [_subs addObject:v];
 }
 - (void)addGestureRecognizer:(UIGestureRecognizer *)g {}
+- (void)addInteraction:(id)interaction { (void)interaction; }
+- (CGPoint)convertPoint:(CGPoint)p fromView:(UIView *)v { (void)v; return p; }
 - (void)didMoveToWindow {}
 - (void)safeAreaInsetsDidChange {}
 - (id<UITraitChangeRegistration>)registerForTraitChanges:(NSArray *)traits
@@ -473,11 +515,19 @@ static bool has_active_constraint(StubLayoutAnchor *first, StubLayoutAnchor *sec
 }
 @end
 @implementation UITextPosition @end
-@implementation UITextRange @end
+@implementation UITextRange
+- (BOOL)isEmpty { return _start.offset == _end.offset; }
+@end
 @implementation UITextField {
     NSString *_storage;
     UITextPosition *_bod;
     UITextRange *_sel;
+}
+- (CGRect)caretRectForPosition:(UITextPosition *)pos { return CGRectMake(pos.offset * 8, 0, 1, 16); }
+- (void)select:(id)sender {
+    (void)sender;
+    UITextPosition *end = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
+    self.selectedTextRange = [self textRangeFromPosition:_bod toPosition:end];
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {

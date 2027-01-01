@@ -183,8 +183,8 @@ pub struct Ephemera {
     pub press: ui.Id
     pub grip: Option<ui.authority.Pick> = .None
     pub grip_serial: u64 = 0
-    /// Deferred touch-down target on a plain text field held until tap release.
-    pub held_field_tap: Option<ui.authority.Pick> = .None
+    /// Target and original press, held until a tap wins over pan-to-scroll.
+    pub held_field_tap: Option<(ui.authority.Pick, ui.engine.HostEvent)> = .None
     pub drag: Option<ui.engine.DragGrip> = .None
     pub input_grip: Option<ui.engine.InputGrip> = .None
     pub input_hover: Option<ui.engine.InputTarget> = .None

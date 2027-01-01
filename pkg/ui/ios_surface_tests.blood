@@ -579,7 +579,7 @@ uint32_t blood_ios_event(uint64_t h, uint32_t k, uint32_t m, int32_t a, int32_t 
     if (g_push_field_id != 0) {
         uint32_t len = (uint32_t)strlen(g_push_text);
         UiA11yNode ed = {
-            .id = g_push_field_id, .w = 0.0f, .h = 0.0f,
+            .id = g_push_field_id, .x = 30, .y = 425, .w = 220, .h = 30, .label_at = 896,
             .value_at = 0, .value_len = len,
             .pos_in_set = g_push_sel_lo, .set_size = g_push_sel_hi, .pad = 37,
             .role = UI_A11Y_ROLE_TEXT_FIELD,
@@ -823,11 +823,44 @@ int main(void) {
         g_next_requests = WantsKeyboard | (5u << 8);
         [s send:Tick mods:0 a:0 b:0 text:nil];
         assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(5, 0) replacementString:@"!"]);
+        g_ev_count = 0;
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(0, 5) replacementString:@"a\r\nb\nc\n"]);
+        assert(g_ev_count == 0 && !strcmp(g_push_text, "World"));
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(0, 5) replacementString:@"a\r\nb\tc"]);
+        assert(g_ev_count == 1 && g_evs[0].kind == UI_EV_COMMIT && !strcmp(g_push_text, "a b c"));
+        assert(![s textField:s.input shouldChangeCharactersInRange:NSMakeRange(1, 3) replacementString:@"é\n"]);
+        assert(!strcmp(g_push_text, "aé c") && NSEqualRanges([s selection], NSMakeRange(3, 0)));
+        assert(![s textFieldShouldReturn:s.input] && g_evs[g_ev_count - 1].kind == Key);
+        assert(!strcmp(g_push_text, "aé c"));
         strcpy(g_push_text, "TooLong!");
         g_push_sel_lo = g_push_sel_hi = 8;
         [s send:Tick mods:0 a:0 b:0 text:nil];
         assert([s.input.text isEqualToString:@"TooLong!"]);
         assert([s textField:s.input shouldChangeCharactersInRange:NSMakeRange(7, 1) replacementString:@""]);
+
+        // A hold opens the insertion menu before lift. Double-tap selects a word.
+        g_next_requests = FieldTap | WantsKeyboard | (80u << 8);
+        t.pt = CGPointMake(100, 440);
+        UILongPressGestureRecognizer *hold = [UILongPressGestureRecognizer new];
+        hold.state = UIGestureRecognizerStateBegan;
+        [s touchesBegan:ts withEvent:nil];
+        [s holdField:hold];
+        assert(g_menus == 1 && s.input.isFirstResponder && [s selection].length == 0);
+        assert(s.input.frame.size.width == 220 && s.input.font.pointSize == 14);
+        size_t afterHold = g_ev_count;
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_ev_count == afterHold);
+        t.tapCount = 2;
+        [s touchesBegan:ts withEvent:nil];
+        [s touchesEnded:ts withEvent:nil];
+        assert(g_menus == 2 && [s selection].length == 8);
+        t.tapCount = 1;
+        [s touchesBegan:ts withEvent:nil];
+        t.pt = CGPointMake(100, 470);
+        [s touchesMoved:ts withEvent:nil];
+        [s holdField:hold];
+        [s touchesCancelled:ts withEvent:nil];
+        assert(g_menus == 2);
 
         // #514: Tapping a button while keyboard is open keeps firstResponder on Down so Up fires before resigning.
         t.pt = CGPointMake(50, 50);
